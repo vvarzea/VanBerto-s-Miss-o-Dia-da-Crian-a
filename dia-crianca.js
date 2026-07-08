@@ -2784,6 +2784,9 @@ window.addEventListener("DOMContentLoaded", () => {
     scene.cameras.main.startFollow(player,true,0.08,0.08);
 
     spawnBossSprite(scene, def, worldW-200);
+    spawnBossStarItem(scene);
+    const starTimer = scene.time.addEvent({ delay: 1000, loop: true, callback: () => spawnBossStarItem(scene) });
+    bossTimers.push(starTimer);
 
     hudText.setText(`${def.emoji} ${def.name}`);
     tipText.setText("⭐ Precisas de Star Power para atingir o boss! Foge dele até apanhares uma estrela.");
@@ -2801,6 +2804,20 @@ window.addEventListener("DOMContentLoaded", () => {
     boss.setCollideWorldBounds(true); boss.setBounce(1,0);
     boss.setVelocityX(-110);
     bossState.sprite = boss;
+  }
+
+  // Mantém sempre uma estrela ⭐ disponível na arena enquanto o boss não foi enfraquecido —
+  // usa o fluxo normal de onCollectItem (kind:"estrela", SEM bossCollect) para que o
+  // giveStarPower() já existente dispare tal como em qualquer nível normal.
+  function spawnBossStarItem(scene) {
+    if (!inBossFight || !bossState || bossState.phase !== "platform") return;
+    const hasStar = itemsGroup.getChildren().some(o => o.active && o.getData("kind")==="estrela" && !o.getData("bossCollect"));
+    if (hasStar) return;
+    const spots = [280, 1320];
+    const x = spots[Math.floor(Math.random()*spots.length)];
+    const it = itemsGroup.create(x, 340, "item_estrela");
+    it.setDepth(2).setData("kind","estrela").setData("itemIdx",-1);
+    scene.tweens.add({targets:it,y:it.y-8,duration:820,yoyo:true,repeat:-1,ease:"Sine.easeInOut"});
   }
 
   function updateBossFight(scene) {
@@ -2842,6 +2859,7 @@ window.addEventListener("DOMContentLoaded", () => {
     bossState.phase = "collect";
     const b = bossState.sprite;
     b.setVelocity(0,0); b.body.setEnable(false); b.setAlpha(0.35);
+    itemsGroup.getChildren().slice().forEach(o => { if(o.getData("kind")==="estrela" && !o.getData("bossCollect")) o.destroy(); });
     const keyMap = { estrela:"item_estrela", heart:"item_heart", medalha:"item_medalha",
                      brinquedo:"item_brinquedo", balao:"item_chupachupa" };
     const key = keyMap[bossState.def.collectKind] || "item_estrela";
