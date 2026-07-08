@@ -20,6 +20,7 @@ import { starsForLevel, totalStarsEarned, resetLevelStarTracking, finalizeLevelS
 import { unlockedAchievements, checkAchievements, onSecretFoundForAchievements,
          onHistoryReadForAchievements, onCorrectAnswerForAchievements, renderAchievements,
          resetAchievements, ACHIEVEMENTS_SAVE_KEY } from "./achievements.js";
+import { BOSS_BY_LEVEL } from "./data-bosses.js";
 
 window.addEventListener("DOMContentLoaded", () => {
 
@@ -337,6 +338,47 @@ window.addEventListener("DOMContentLoaded", () => {
     try { localStorage.setItem(ARTEFACTS_SAVE_KEY, JSON.stringify(collectedArtefacts)); } catch {}
   }
   loadArtefacts();
+
+  // =====================================================
+  // ===== RESET COMPLETO DE PROGRESSO =====
+  // Função única chamada por TODOS os pontos de "recomeçar" (menu inicial
+  // "Começar", "Jogar de novo" no ecrã de vitória, "Jogar de novo" no
+  // certificado, e "Apagar progresso" nas Estatísticas), para garantir que
+  // todos têm exatamente o mesmo comportamento: mapa, álbum, conquistas,
+  // estrelas e estatísticas globais voltam sempre a 0. Pensado para vários
+  // alunos jogarem sucessivamente no mesmo dispositivo sem herdar o
+  // progresso do jogador anterior.
+  // =====================================================
+  function resetAllProgress() {
+    // Progresso do mapa da aventura
+    mapProgress = { highestLevelReached: 0, levelsCompleted: [] };
+    saveMapProgress();
+    // Álbum dos Direitos
+    collectedArtefacts = {};
+    saveArtefacts();
+    // Conquistas (achievements.js) — desbloqueios + contadores internos
+    resetAchievements();
+    // Estrelas por nível (stars.js)
+    resetAllStars();
+    // Estatísticas globais (tempo de jogo, inimigos, quiz, curiosidades…)
+    if (typeof globalStats !== "undefined") {
+      globalStats.totalPlayTime = 0;
+      globalStats.enemiesDefeated = 0;
+      globalStats.quizTotal = 0;
+      globalStats.quizCorrect = 0;
+      globalStats.quizWrong = 0;
+      globalStats.curiositiesRead = 0;
+      globalStats.starsCollectedTotal = 0;
+      globalStats.levelsCompleted = 0;
+      globalStats.gamesPlayed = 0;
+      if (typeof saveGlobalStats === "function") saveGlobalStats();
+    }
+    // Save da partida em curso (nível/pontos/vidas) e estatísticas da sessão de quiz
+    try { localStorage.removeItem(SAVE_KEY); } catch {}
+    resetQuizStats();
+    Object.keys(usedQuizByLevel).forEach(k => usedQuizByLevel[k].clear());
+    Object.keys(usedQuizByTheme).forEach(k => usedQuizByTheme[k].clear());
+  }
 
   // Verifica se um conjunto de 5 artefactos ficou completo agora
   function checkSetBonus(levelIdx) {
@@ -1071,6 +1113,7 @@ window.addEventListener("DOMContentLoaded", () => {
       updateTrampolines(sceneRef);
       updateSecrets(sceneRef);
       updateHazards(sceneRef);
+      if (inBossFight) updateBossFight(sceneRef);
     }
     updateMovingPlatforms(sceneRef);
     const _overlayOpen = awaitingQuiz || awaitingStory || _overlayPaused
@@ -2701,6 +2744,155 @@ window.addEventListener("DOMContentLoaded", () => {
     ov._hideTimer = hideTimer;
   }
 
+  // =====================================================================
+  // ===== BOSSES TEMÁTICOS — Fase 3 (bloco 100% aditivo) =====
+  // Não altera LEVELS nem currentLevel numbering. O boss acontece "entre"
+  // dois níveis já existentes — currentLevel não avança durante o combate.
+  // =====================================================================
+  let inBossFight = false;
+  let bossState = null; // { def, sprite, hp, phase, collected, onComplete, hitCooldownUntil }
+
+  function startBossFight(scene, levelJustCompleted, onComplete) {
+    const def = BOSS_BY_LEVEL[levelJustCompleted];
+    if (!def) { onComplete(); return; } // sem boss neste ponto — segue o fluxo normal
+
+    inBossFight = true;
+    bossState = { def, hp: def.hp, phase: "platform", collected: 0, onComplete, hitCooldownUntil: 0 };
+
+    // Limpar o palco tal como loadLevel já faz — arena dedicada, isolada do nível anterior
+    enemyTimers.forEach(t=>{try{t.remove(false);}catch{}}); enemyTimers=[];
+    bossTimers.forEach(t=>{try{t.remove(false);}catch{}}); bossTimers=[];
+    platforms.clear(true,true); itemsGroup.clear(true,true); malwareGroup.clear(true,true);
+    if(door){ door.destroy(); door=null; }
+
+    const worldW = 1600;
+    scene.physics.world.setBounds(0,0,worldW,514);
+    scene.cameras.main.setBounds(0,0,worldW,540);
+
+    const themeIdx = LEVELS[currentLevel] ? LEVELS[currentLevel].theme % THEMES.length : 0;
+    const platKey = "platform_t"+themeIdx;
+    if(!scene.textures.exists(platKey)) makePlatformTextureThemed(scene, platKey, themeIdx);
+    [[800,500,1600,40],[300,380,220,24],[1300,380,220,24]].forEach(([x,y,w,h])=>{
+      const plat = platforms.create(x,y,platKey);
+      plat.displayWidth=w; plat.displayHeight=h; plat.refreshBody();
+      if(plat.body){plat.body.checkCollision.left=false;plat.body.checkCollision.right=false;}
+    });
+
+    player.setAlpha(1); player.setAngle(0);
+    player.setPosition(120,460); player.setVelocity(0,0);
+    if(player.body) player.body.reset(120,460);
+    scene.cameras.main.startFollow(player,true,0.08,0.08);
+
+    spawnBossSprite(scene, def, worldW-200);
+
+    hudText.setText(`${def.emoji} ${def.name}`);
+    tipText.setText("⭐ Precisas de Star Power para atingir o boss! Foge dele até apanhares uma estrela.");
+    vbSay(def.intro, "warn", 4000);
+    ensureAudio(); SFX.door();
+
+    awaitingQuiz = false; awaitingStory = false;
+    scene.physics.resume();
+  }
+
+  function spawnBossSprite(scene, def, x) {
+    const boss = malwareGroup.create(x, 380, "vilao_bug");
+    boss.setScale(2.2).setTint(def.color).setData("isBoss", true);
+    boss.body.setAllowGravity(false);
+    boss.setCollideWorldBounds(true); boss.setBounce(1,0);
+    boss.setVelocityX(-110);
+    bossState.sprite = boss;
+  }
+
+  function updateBossFight(scene) {
+    if (!inBossFight || !bossState || !bossState.sprite || !bossState.sprite.active) return;
+    const b = bossState.sprite;
+    if (b.x < 250) b.setVelocityX(110);
+    if (b.x > 1600-250) b.setVelocityX(-110);
+  }
+
+  // Chamado a partir do TOPO de onHitMalware — intercepta QUALQUER colisão com o boss
+  // antes de qualquer lógica de dano normal correr (evita usar LEVELS[currentLevel]
+  // com dados do nível já terminado).
+  function handleBossMalwareCollision(malwareObj) {
+    if (!inBossFight || !malwareObj || !malwareObj.getData("isBoss") || bossState.phase !== "platform") return false;
+
+    if (starPower) {
+      // Reaproveita a mesma sensação de "atropelar vilão" que já existe no jogo
+      if(sceneRef.time.now < bossState.hitCooldownUntil) return true; // debita 1x por toque
+      bossState.hitCooldownUntil = sceneRef.time.now + 500;
+      bossState.hp -= 1;
+      ensureAudio(); beep({freq:600,dur:0.05,type:"square",vol:0.07,slideTo:200});
+      sceneRef.cameras.main.shake(100,0.006);
+      score+=20; scoreText.setText(`🌟 Pontos: ${score}`);
+      showFloat(sceneRef, malwareObj.x, malwareObj.y-60, "💥 Boss atingido!", "#ff6b35");
+      if (bossState.hp <= 0) startBossCollectPhase();
+    } else {
+      // Sem Star Power: só empurra o jogador, sem perder vida nem tocar em LEVELS[currentLevel]
+      if(sceneRef.time.now < bossState.hitCooldownUntil) return true;
+      bossState.hitCooldownUntil = sceneRef.time.now + 400;
+      const dir = player.x < malwareObj.x ? -1 : 1;
+      player.setVelocityX(dir*280); player.setVelocityY(-220);
+      ensureAudio(); SFX.hit();
+      showFloat(sceneRef, player.x, player.y-60, "⭐ Precisas de Star Power!", "#ffd700");
+    }
+    return true; // sinaliza a onHitMalware para NÃO aplicar a lógica normal de dano
+  }
+
+  function startBossCollectPhase() {
+    bossState.phase = "collect";
+    const b = bossState.sprite;
+    b.setVelocity(0,0); b.body.setEnable(false); b.setAlpha(0.35);
+    const keyMap = { estrela:"item_estrela", heart:"item_heart", medalha:"item_medalha",
+                     brinquedo:"item_brinquedo", balao:"item_chupachupa" };
+    const key = keyMap[bossState.def.collectKind] || "item_estrela";
+    for (let i=0;i<bossState.def.collectCount;i++){
+      const x = 250 + i*((1600-500)/bossState.def.collectCount);
+      const it = itemsGroup.create(x, 300+Math.random()*80, key);
+      it.setDepth(2).setData("kind", bossState.def.collectKind).setData("bossCollect", true);
+      sceneRef.tweens.add({targets:it,y:it.y-8,duration:940,yoyo:true,repeat:-1,ease:"Sine.easeInOut"});
+    }
+    tipText.setText("⭐ Apanha tudo para enfraquecer o boss de vez!");
+    vbSayRandom(VB_STAR_POWER,"info",3000);
+  }
+
+  // Chamado a partir do TOPO de onCollectItem
+  function handleBossItemCollect(itemObj) {
+    if (!inBossFight || !itemObj.getData("bossCollect")) return false;
+    itemObj.destroy();
+    bossState.collected += 1;
+    score += 10; scoreText.setText(`🌟 Pontos: ${score}`);
+    ensureAudio(); SFX.coin();
+    showFloat(sceneRef, player.x, player.y-68, `+1 (${bossState.collected}/${bossState.def.collectCount})`, "#ffd700");
+    if (bossState.collected >= bossState.def.collectCount) startBossQuizPhase();
+    return true;
+  }
+
+  function startBossQuizPhase() {
+    bossState.phase = "quiz";
+    if(bossState.sprite) bossState.sprite.destroy();
+    const pool = QUIZ_BY_THEME[bossState.def.quizTheme] || QUIZ_BY_THEME["historia"];
+    const quiz = pool[Math.floor(Math.random()*pool.length)];
+    awaitingQuiz = true;
+    sceneRef.physics.pause();
+    player.setAlpha(0);
+    tipText.setText("❓ Responde para derrotar o boss de vez!");
+    // showQuiz() já trata de tentativas repetidas até acertar — só precisamos do done(true)
+    showQuiz(quiz, () => {
+      vbSay(bossState.def.defeatLine, "win", 4000);
+      ensureAudio(); SFX.win();
+      const finished = bossState.onComplete;
+      player.setAlpha(1);
+      inBossFight = false; bossState = null;
+      awaitingQuiz = false;
+      scene_resumeAfterBoss();
+      finished();
+    });
+  }
+
+  function scene_resumeAfterBoss() {
+    if (sceneRef) sceneRef.physics.resume();
+  }
+
   function nextLevel(scene){
     const next=currentLevel+1;
     // Cancelar timers da porta antes da transição — evita watchdog disparar no nível seguinte
@@ -2729,12 +2921,21 @@ window.addEventListener("DOMContentLoaded", () => {
     setTimeout(()=>{
       if(next>=LEVELS.length){scene.physics.resume();showVictoryScreen(scene);return;}
       score+=100; scoreText.setText(`🌟 Pontos: ${score}`); _hudDirty=true;
-      playLevelTransition(scene,next,
-        ()=>{ loadLevel(scene,next); },
-        ()=>{ showHistory(next,()=>{
-          if(!pausedByTeacher) scene.physics.resume();
-        }); }
-      );
+
+      const goToNextLevel = () => {
+        playLevelTransition(scene,next,
+          ()=>{ loadLevel(scene,next); },
+          ()=>{ showHistory(next,()=>{
+            if(!pausedByTeacher) scene.physics.resume();
+          }); }
+        );
+      };
+
+      if (BOSS_BY_LEVEL[currentLevel]) {
+        startBossFight(scene, currentLevel, goToNextLevel);
+      } else {
+        goToNextLevel();
+      }
       saveGame();
     },750);
   }
@@ -3040,6 +3241,7 @@ window.addEventListener("DOMContentLoaded", () => {
   };
 
   function onCollectItem(playerObj,itemObj){
+    if (handleBossItemCollect(itemObj)) return;
     if(awaitingQuiz) return;
     const kind=itemObj.getData("kind");
     const idx=itemObj.getData("itemIdx");
@@ -3072,6 +3274,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function onHitMalware(playerObj, malwareObj){
+    if (handleBossMalwareCollision(malwareObj)) return;
     if(invuln||awaitingQuiz||_overlayPaused||pausedByTeacher) return;
 
     // ── STAR POWER: atropela o vilão ─────────────────────────────
@@ -5557,13 +5760,8 @@ window.addEventListener("DOMContentLoaded", () => {
     ensureAudio();SFX.coin();
     playerName=(playerNameInput?.value||"").trim();
     currentLevel=0;score=0;lives=3;livesLostThisLevel=0;
-    resetQuizStats();
-    try{localStorage.removeItem(SAVE_KEY);}catch{}
-    // "Nova Aventura" reinicia também o progresso do mapa e dos artefactos
-    mapProgress = { highestLevelReached: 0, levelsCompleted: [] };
-    saveMapProgress();
-    collectedArtefacts = {};
-    saveArtefacts();
+    // "Começar" é sempre um recomeço total — ver resetAllProgress()
+    resetAllProgress();
     startOverlay.classList.add("hidden");
 
     const beginAdventure = () => {
@@ -5864,15 +6062,7 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   document.getElementById("btnResetStats")?.addEventListener("click", () => {
     if (!confirm("⚠️ Apagar todas as estatísticas, conquistas, estrelas e progresso?\nEsta ação não pode ser desfeita.")) return;
-    // Limpar tudo
-    [GLOBAL_STATS_KEY, ACHIEVEMENTS_SAVE_KEY, STARS_SAVE_KEY, MAP_SAVE_KEY, SAVE_KEY].forEach(k => {
-      try { localStorage.removeItem(k); } catch {}
-    });
-    // Reiniciar estado em memória
-    globalStats = { totalPlayTime:0, enemiesDefeated:0, quizTotal:0, quizCorrect:0, quizWrong:0, curiositiesRead:0, starsCollectedTotal:0, levelsCompleted:0, gamesPlayed:0 };
-    resetAchievements();
-    resetAllStars();
-    mapProgress = { highestLevelReached: 0, levelsCompleted: [] };
+    resetAllProgress();
     renderStats();
   });
 
@@ -6015,9 +6205,9 @@ window.addEventListener("DOMContentLoaded", () => {
     try{sceneRef.scene.resume();}catch{}
     if (powerHaloGfx) { powerHaloGfx.clear(); powerHaloGfx.setVisible(true); }
     if (shadowGfx) shadowGfx.setVisible(true);
-    lives=3; score=0; currentLevel=0; resetQuizStats(); livesLostThisLevel=0;
-    Object.keys(usedQuizByLevel).forEach(k=>usedQuizByLevel[k].clear());
-    Object.keys(usedQuizByTheme).forEach(k=>usedQuizByTheme[k].clear());
+    lives=3; score=0; currentLevel=0; livesLostThisLevel=0;
+    // "Jogar de novo" é sempre um recomeço total — ver resetAllProgress()
+    resetAllProgress();
     awaitingQuiz=true;
     scoreText?.setText("🌟 Pontos: 0"); updateHearts?.();
     document.body.classList.add("game-started");
@@ -6084,9 +6274,9 @@ window.addEventListener("DOMContentLoaded", () => {
     try{sceneRef.scene.resume();}catch{}
     if(powerHaloGfx){powerHaloGfx.clear();powerHaloGfx.setVisible(true);}
     if(shadowGfx) shadowGfx.setVisible(true);
-    lives=3;score=0;currentLevel=0;resetQuizStats();livesLostThisLevel=0;
-    Object.keys(usedQuizByLevel).forEach(k=>usedQuizByLevel[k].clear());
-    Object.keys(usedQuizByTheme).forEach(k=>usedQuizByTheme[k].clear());
+    lives=3;score=0;currentLevel=0;livesLostThisLevel=0;
+    // "Jogar de novo" é sempre um recomeço total — ver resetAllProgress()
+    resetAllProgress();
     awaitingQuiz=true;
     scoreText?.setText(`🌟 Pontos: 0`); updateHearts?.();
     document.body.classList.add("game-started");
