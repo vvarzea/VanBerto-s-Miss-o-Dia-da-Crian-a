@@ -3194,6 +3194,22 @@ window.addEventListener("DOMContentLoaded", () => {
           document.querySelectorAll(".win-panel").forEach(p=>p.classList.toggle("active",p.id===targetId));
         };
       });
+      // ── Botões extra: Mapa e Conquistas (aditivo, reaproveita ecrãs já existentes) ──
+      // Não escondem o winOverlay — os overlays secundários abrem por cima; ao fechá-los
+      // o ecrã de vitória fica visível outra vez automaticamente.
+      if(typeof btnWinRestart !== "undefined" && btnWinRestart && !document.getElementById("btnWinMap")){
+        const extraWrap=document.createElement("div");
+        extraWrap.style.cssText="display:flex;gap:8px;justify-content:center;margin-top:8px;flex-wrap:wrap;";
+        const mk=(id,label,fn)=>{
+          const b=document.createElement("button");
+          b.id=id; b.className="btn"; b.textContent=label;
+          b.onclick=fn;
+          return b;
+        };
+        extraWrap.appendChild(mk("btnWinMap","🗺️ Mapa",()=>openOverlay("mapOverlay",renderMap)));
+        extraWrap.appendChild(mk("btnWinAchievements","🏆 Conquistas",openAchievementsScreen));
+        btnWinRestart.parentElement.appendChild(extraWrap);
+      }
       document.getElementById("winOverlay").classList.remove("hidden");
     }); // fim showArtefactGallery
   }
@@ -3237,12 +3253,14 @@ window.addEventListener("DOMContentLoaded", () => {
         });
 
         if(ans.ok){
-          quizStats.correct+=1;
+          if(!isRetry) quizStats.correct+=1;
           // Rastrear para estatísticas globais
           if(typeof globalStats !== "undefined") {
-            globalStats.quizTotal += 1;
-            globalStats.quizCorrect += 1;
-            saveGlobalStats();
+            if(!isRetry){
+              globalStats.quizTotal += 1;
+              globalStats.quizCorrect += 1;
+              saveGlobalStats();
+            }
             showDynamicMsg(DYNAMIC_MSGS_CORRECT);
           }
           // Rastrear conquistas (a reavaliação com a contagem de níveis é feita
