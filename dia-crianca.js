@@ -2767,6 +2767,12 @@ window.addEventListener("DOMContentLoaded", () => {
     bossTimers.forEach(t=>{try{t.remove(false);}catch{}}); bossTimers=[];
     platforms.clear(true,true); itemsGroup.clear(true,true); malwareGroup.clear(true,true);
     clearMovingPlatforms();
+    // Decorações do nível anterior (balões, borboletas/abelhas, flores nas plataformas) —
+    // sem isto ficavam por destruir e continuavam visíveis/a voar durante o boss.
+    balloons.forEach(b=>{ if(b.sprite) b.sprite.destroy(); if(b.gfx) b.gfx.destroy(); }); balloons=[];
+    critters.forEach(c=>{ if(c.sprite&&c.sprite.active) c.sprite.destroy(); }); critters=[];
+    platDecorData.forEach(d=>{if(d.gfx&&d.gfx.active)d.gfx.destroy();}); platDecorData=[];
+    if(platDecorGfx) platDecorGfx.clear();
     if(bossOverlay){ try{bossOverlay.destroy();}catch{} bossOverlay=null; }
     if(door){ door.destroy(); door=null; }
 
@@ -2781,7 +2787,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
     const platKey = "platform_t"+themeIdx;
     if(!scene.textures.exists(platKey)) makePlatformTextureThemed(scene, platKey, themeIdx);
-    [[800,500,1600,40],[300,380,220,24],[1300,380,220,24]].forEach(([x,y,w,h])=>{
+    [[800,520,1600,28],[300,380,220,24],[1300,380,220,24]].forEach(([x,y,w,h])=>{
       const plat = platforms.create(x,y,platKey);
       plat.displayWidth=w; plat.displayHeight=h; plat.refreshBody();
       if(plat.body){plat.body.checkCollision.left=false;plat.body.checkCollision.right=false;}
@@ -2818,6 +2824,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     hudText.setText(`${def.emoji} ${def.name}`);
+    itemCountText.setText("");
     tipText.setText("⭐ Precisas de Star Power para atingir o boss! Foge dele até apanhares uma estrela.");
     vbSay(def.intro, "warn", 4000);
     ensureAudio(); SFX.door();
@@ -2956,6 +2963,7 @@ window.addEventListener("DOMContentLoaded", () => {
       sceneRef.tweens.add({targets:it,y:it.y-8,duration:940,yoyo:true,repeat:-1,ease:"Sine.easeInOut"});
     }
     tipText.setText("⭐ Apanha tudo para enfraquecer o boss de vez!");
+    itemCountText.setText(`${bossState.def.emoji} Itens: 0/${bossState.def.collectCount}`);
     vbSayRandom(VB_STAR_POWER,"info",3000);
   }
 
@@ -2967,6 +2975,7 @@ window.addEventListener("DOMContentLoaded", () => {
     score += 10; scoreText.setText(`🌟 Pontos: ${score}`);
     ensureAudio(); SFX.coin();
     showFloat(sceneRef, player.x, player.y-68, `+1 (${bossState.collected}/${bossState.def.collectCount})`, "#ffd700");
+    itemCountText.setText(`${bossState.def.emoji} Itens: ${bossState.collected}/${bossState.def.collectCount}`);
     if (bossState.collected >= bossState.def.collectCount) startBossQuizPhase();
     return true;
   }
