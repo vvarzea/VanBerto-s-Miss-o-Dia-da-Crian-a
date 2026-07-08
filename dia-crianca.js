@@ -1163,8 +1163,9 @@ window.addEventListener("DOMContentLoaded", () => {
       sceneRef.physics.resume();
     }
     const speed=powered?320:280;
-    const leftDown=cursors.left.isDown||touch.left;
-    const rightDown=cursors.right.isDown||touch.right;
+    let leftDown=cursors.left.isDown||touch.left;
+    let rightDown=cursors.right.isDown||touch.right;
+    if (sceneRef.time.now < controlsInvertedUntil) { const _t=leftDown; leftDown=rightDown; rightDown=_t; }
 
     if (leftDown&&!rightDown) { player.setVelocityX(-speed); player.setFlipX(true);  player.setAngle(-2); }
     else if (rightDown&&!leftDown) { player.setVelocityX(speed); player.setFlipX(false); player.setAngle(2); }
@@ -2053,6 +2054,7 @@ window.addEventListener("DOMContentLoaded", () => {
   // ===== Carregar nível =====
   function loadLevel(scene,idx){
     currentLevel=idx;
+    controlsInvertedUntil = 0;
     const L=LEVELS[currentLevel];
     const T=THEMES[L.theme%THEMES.length];
 
@@ -2754,12 +2756,14 @@ window.addEventListener("DOMContentLoaded", () => {
   let inBossFight = false;
   let bossState = null; // { def, sprite, hp, phase, collected, onComplete, hitCooldownUntil }
   let bossOverlay = null; // rectangle usado pelo Guardião das Sombras
+  let controlsInvertedUntil = 0; // usado pelo "livro mau" do Monstro da Ignorância
 
   function startBossFight(scene, levelJustCompleted, onComplete) {
     const def = BOSS_BY_LEVEL[levelJustCompleted];
     if (!def) { onComplete(); return; } // sem boss neste ponto — segue o fluxo normal
 
     inBossFight = true;
+    controlsInvertedUntil = 0;
     bossState = { def, hp: def.hp, phase: "platform", collected: 0, onComplete, hitCooldownUntil: 0 };
 
     // Limpar o palco tal como loadLevel já faz — arena dedicada, isolada do nível anterior
@@ -2821,6 +2825,10 @@ window.addEventListener("DOMContentLoaded", () => {
       scene.tweens.add({ targets: bossOverlay, alpha:{from:0.75,to:1}, duration:1900, yoyo:true, repeat:-1, ease:"Sine.easeInOut" });
       const teleTimer = scene.time.addEvent({ delay: 2400, loop: true, callback: () => doBossTeleport(scene) });
       bossTimers.push(teleTimer);
+    }
+    if (def.throwsBooks) {
+      const bookTimer = scene.time.addEvent({ delay: 1700, loop: true, callback: () => doBossThrowBook(scene) });
+      bossTimers.push(bookTimer);
     }
 
     hudText.setText(`${def.emoji} ${def.name}`);
@@ -2899,6 +2907,25 @@ window.addEventListener("DOMContentLoaded", () => {
     ensureAudio(); beep({freq:220,dur:0.10,type:"sawtooth",vol:0.05,slideTo:120});
   }
 
+  // ---- Livros do Monstro da Ignorância: a maioria são bons (dourados, apanha!),
+  // um em cada 4 é mau (escuro com X vermelho, foge!) — bem distintos visualmente
+  // de propósito, para uma criança conseguir decidir só a olhar, sem ler nada. ----
+  function doBossThrowBook(scene) {
+    if (!inBossFight || !bossState || bossState.phase !== "platform") return;
+    const b = bossState.sprite;
+    if (!b || !b.active) return;
+    const isBad = Math.random() < 0.25;
+    const key = isBad ? "boss_proj_badbook" : "boss_proj_book";
+    const book = itemsGroup.create(b.x, b.y, key);
+    book.setDepth(2).setData(isBad ? "bossProjBad" : "bossProjGood", true);
+    book.body.setAllowGravity(true);
+    book.body.setGravityY(260);
+    const towardPlayer = player.x < b.x ? -1 : 1;
+    book.setVelocity(towardPlayer * (110 + Math.random()*60), -220 - Math.random()*60);
+    book.setAngularVelocity(isBad ? 260 : 160);
+    scene.time.delayedCall(3200, () => { if (book.active) book.destroy(); });
+  }
+
   function updateBossFight(scene) {
     if (!inBossFight || !bossState || !bossState.sprite || !bossState.sprite.active) return;
     if (bossState.phase !== "platform") return;
@@ -2969,7 +2996,23 @@ window.addEventListener("DOMContentLoaded", () => {
 
   // Chamado a partir do TOPO de onCollectItem
   function handleBossItemCollect(itemObj) {
-    if (!inBossFight || !itemObj.getData("bossCollect")) return false;
+    if (!inBossFight) return false;
+    if (itemObj.getData("bossProjGood")) {
+      itemObj.destroy();
+      score += 10; scoreText.setText(`🌟 Pontos: ${score}`);
+      ensureAudio(); SFX.coin();
+      showFloat(sceneRef, player.x, player.y-68, "📖 +10 Sabedoria!", "#ffd700");
+      return true;
+    }
+    if (itemObj.getData("bossProjBad")) {
+      itemObj.destroy();
+      ensureAudio(); beep({freq:180,dur:0.16,type:"sawtooth",vol:0.06,slideTo:80});
+      sceneRef.cameras.main.shake(160,0.010);
+      showFloat(sceneRef, player.x, player.y-68, "😵 Informação errada!", "#ff5050");
+      controlsInvertedUntil = sceneRef.time.now + 1500;
+      return true;
+    }
+    if (!itemObj.getData("bossCollect")) return false;
     itemObj.destroy();
     bossState.collected += 1;
     score += 10; scoreText.setText(`🌟 Pontos: ${score}`);
@@ -4232,37 +4275,42 @@ window.addEventListener("DOMContentLoaded", () => {
     if(!scene.textures.exists("boss_monstro_ignorancia")){
       const tex=scene.textures.createCanvas("boss_monstro_ignorancia",S,S), ctx=tex.getContext();
       bossShadow(ctx);
-      // corpo irregular (blob) — vários círculos sobrepostos
+      // brilho exterior ácido — para se destacar de qualquer fundo escuro/roxo
+      ctx.shadowColor="rgba(200,255,60,0.55)"; ctx.shadowBlur=14;
+      ctx.strokeStyle="rgba(220,255,120,0.65)"; ctx.lineWidth=3;
+      ctx.beginPath(); ctx.arc(C,C,40,0,Math.PI*2); ctx.stroke();
+      ctx.shadowBlur=0;
+      // corpo irregular (blob) — vários círculos sobrepostos — magenta/carmesim quente (contraste com fundo roxo/índigo)
       const gr=ctx.createRadialGradient(C-10,C-14,4,C,C,40);
-      gr.addColorStop(0,"#a880ff"); gr.addColorStop(0.45,"#6a30c0"); gr.addColorStop(1,"#20103a");
+      gr.addColorStop(0,"#ff5cc8"); gr.addColorStop(0.45,"#c81860"); gr.addColorStop(1,"#240018");
       ctx.fillStyle=gr;
       [[0,0,36],[-24,10,20],[24,10,20],[-14,-24,18],[14,-24,18],[0,26,24]].forEach(([dx,dy,r])=>{
         ctx.beginPath(); ctx.arc(C+dx,C+dy,r,0,Math.PI*2); ctx.fill();
       });
       // contorno
-      ctx.strokeStyle="#1a0a30"; ctx.lineWidth=2.5;
+      ctx.strokeStyle="#1a0010"; ctx.lineWidth=2.5;
       ctx.beginPath(); ctx.arc(C,C,38,0,Math.PI*2); ctx.stroke();
       // corninhos tortos
-      ctx.fillStyle="#3a1a60";
+      ctx.fillStyle="#5a0838";
       ctx.beginPath(); ctx.moveTo(C-22,C-32); ctx.lineTo(C-30,C-48); ctx.lineTo(C-14,C-36); ctx.closePath(); ctx.fill();
       ctx.beginPath(); ctx.moveTo(C+22,C-32); ctx.lineTo(C+30,C-48); ctx.lineTo(C+14,C-36); ctx.closePath(); ctx.fill();
       // olho grande vendado (branco + venda em X)
-      ctx.fillStyle="#f0e8ff";
+      ctx.fillStyle="#fff0f8";
       ctx.beginPath(); ctx.ellipse(C,C-4,17,11,0,0,Math.PI*2); ctx.fill();
-      ctx.strokeStyle="#2a1040"; ctx.lineWidth=1.5;
+      ctx.strokeStyle="#3a0022"; ctx.lineWidth=1.5;
       ctx.beginPath(); ctx.ellipse(C,C-4,17,11,0,0,Math.PI*2); ctx.stroke();
-      ctx.strokeStyle="#160830"; ctx.lineWidth=4; ctx.lineCap="round";
+      ctx.strokeStyle="#200014"; ctx.lineWidth=4; ctx.lineCap="round";
       ctx.beginPath(); ctx.moveTo(C-15,C-13); ctx.lineTo(C+15,C+5); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(C+15,C-13); ctx.lineTo(C-15,C+5); ctx.stroke();
       // boca cosida
-      ctx.strokeStyle="#160830"; ctx.lineWidth=2;
+      ctx.strokeStyle="#200014"; ctx.lineWidth=2;
       ctx.beginPath(); ctx.arc(C,C+20,10,0.15*Math.PI,0.85*Math.PI); ctx.stroke();
       for(let i=0;i<4;i++){
         const sx=C-6+i*4;
         ctx.beginPath(); ctx.moveTo(sx,C+17); ctx.lineTo(sx,C+24); ctx.stroke();
       }
       // "?" flutuantes — confusão/ignorância
-      ctx.fillStyle="rgba(230,210,255,0.55)"; ctx.font="bold 13px sans-serif"; ctx.textAlign="center";
+      ctx.fillStyle="rgba(230,255,180,0.65)"; ctx.font="bold 13px sans-serif"; ctx.textAlign="center";
       ctx.fillText("?", C-32, C-30); ctx.fillText("?", C+30, C+14);
       tex.refresh();
     }
@@ -4376,6 +4424,45 @@ window.addEventListener("DOMContentLoaded", () => {
       for(let i=0;i<3;i++){
         ctx.beginPath(); ctx.moveTo(C-10,C+14+i*4); ctx.lineTo(C+10,C+14+i*4); ctx.stroke();
       }
+      tex.refresh();
+    }
+    // ── Projéteis do Monstro da Ignorância — livro bom vs. livro mau ────
+    // Muito diferentes ao olhar: dourado/brilhante vs. escuro/rabiscado com X vermelho.
+    if(!scene.textures.exists("boss_proj_book")){
+      const w=34,h=28,tex=scene.textures.createCanvas("boss_proj_book",w,h), ctx=tex.getContext();
+      ctx.shadowColor="rgba(255,220,80,0.8)"; ctx.shadowBlur=9;
+      // capa
+      const gr=ctx.createLinearGradient(2,2,w-2,h-2);
+      gr.addColorStop(0,"#fff2b0"); gr.addColorStop(0.5,"#ffd23f"); gr.addColorStop(1,"#e08a00");
+      ctx.fillStyle=gr; rrPath(ctx,2,2,w-4,h-4,4); ctx.fill();
+      ctx.shadowBlur=0;
+      ctx.strokeStyle="#8a5200"; ctx.lineWidth=2; ctx.stroke();
+      // lombada
+      ctx.strokeStyle="rgba(138,82,0,0.6)"; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.moveTo(w/2,3); ctx.lineTo(w/2,h-3); ctx.stroke();
+      // páginas
+      ctx.fillStyle="#fffdf0";
+      ctx.fillRect(5,6,w/2-6,h-12); ctx.fillRect(w/2+1,6,w/2-6,h-12);
+      // brilho de "conhecimento"
+      ctx.fillStyle="rgba(255,255,255,0.55)";
+      ctx.beginPath(); ctx.ellipse(9,8,4,3,Math.PI/4,0,Math.PI*2); ctx.fill();
+      tex.refresh();
+    }
+    if(!scene.textures.exists("boss_proj_badbook")){
+      const w=34,h=28,tex=scene.textures.createCanvas("boss_proj_badbook",w,h), ctx=tex.getContext();
+      const gr=ctx.createLinearGradient(2,2,w-2,h-2);
+      gr.addColorStop(0,"#5a4a5c"); gr.addColorStop(0.5,"#3a2a3c"); gr.addColorStop(1,"#1a0e1c");
+      ctx.fillStyle=gr; rrPath(ctx,2,2,w-4,h-4,4); ctx.fill();
+      ctx.strokeStyle="#0a050a"; ctx.lineWidth=2; ctx.stroke();
+      // rabiscos confusos
+      ctx.strokeStyle="rgba(180,160,190,0.5)"; ctx.lineWidth=1;
+      for(let i=0;i<3;i++){ ctx.beginPath(); ctx.moveTo(6,9+i*5); ctx.lineTo(16,7+i*6); ctx.stroke(); }
+      // aviso — X vermelho bem visível
+      ctx.shadowColor="rgba(255,40,40,0.7)"; ctx.shadowBlur=6;
+      ctx.strokeStyle="#ff3030"; ctx.lineWidth=3.5; ctx.lineCap="round";
+      ctx.beginPath(); ctx.moveTo(w-15,7); ctx.lineTo(w-3,19); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(w-3,7); ctx.lineTo(w-15,19); ctx.stroke();
+      ctx.shadowBlur=0;
       tex.refresh();
     }
   }

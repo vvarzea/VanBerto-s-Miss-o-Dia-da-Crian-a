@@ -20,7 +20,8 @@ export const BOSSES = [
     collectCount: 5,
     quizTheme: "educacao",
     hp: 3,
-    themeIdx: 16              // índigo cósmico noturno — combina com o roxo do boss
+    themeIdx: 16,              // índigo cósmico noturno
+    throwsBooks: true          // atira livros (bons e maus) enquanto foges dele
   },
   {
     id: "virus_gigante",
