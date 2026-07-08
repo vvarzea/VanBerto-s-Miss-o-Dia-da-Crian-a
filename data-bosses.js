@@ -19,7 +19,8 @@ export const BOSSES = [
     collectKind: "estrela",  // tem de existir em ITEM_LABELS/ITEM_TINTS/keyMap
     collectCount: 5,
     quizTheme: "educacao",
-    hp: 3
+    hp: 3,
+    themeIdx: 16              // índigo cósmico noturno — combina com o roxo do boss
   },
   {
     id: "virus_gigante",
@@ -33,7 +34,8 @@ export const BOSSES = [
     collectKind: "heart",
     collectCount: 5,
     quizTheme: "saude",
-    hp: 3
+    hp: 3,
+    themeIdx: 13              // teal escuro noturno — combina com o verde-água do boss
   },
   {
     id: "guardiao_sombras",
@@ -47,7 +49,8 @@ export const BOSSES = [
     collectKind: "medalha",
     collectCount: 5,
     quizTheme: "protecao",
-    hp: 3
+    hp: 3,
+    themeIdx: 11              // azul oceano noturno — fortaleza escura, sem exagerar no preto
   },
   {
     id: "poluidor_mecanico",
@@ -63,7 +66,8 @@ export const BOSSES = [
     collectKind: "brinquedo",
     collectCount: 5,
     quizTheme: "sustent",
-    hp: 3
+    hp: 3,
+    themeIdx: 9                // âmbar dourado enevoado — céu poluído, ainda de dia
   }
 ];
 

@@ -21,7 +21,7 @@ import { unlockedAchievements, checkAchievements, onSecretFoundForAchievements,
          onHistoryReadForAchievements, onCorrectAnswerForAchievements, renderAchievements,
          resetAchievements } from "./achievements.js";
 import { BOSS_BY_LEVEL } from "./data-bosses.js";
-import { loadNamespace, saveNamespace, clearNamespace } from "./storage.js";
+import { loadNamespace, saveNamespace } from "./storage.js";
 
 window.addEventListener("DOMContentLoaded", () => {
 
@@ -1291,9 +1291,12 @@ window.addEventListener("DOMContentLoaded", () => {
     sunAngle += 0.004;
     drawSun(sunAngle);
 
-    // Animar estrelas noturnas (piscar)
-    if(LEVELS[currentLevel]&&NIGHT_THEMES.has(LEVELS[currentLevel].theme))
+    // Animar estrelas noturnas (piscar) — durante um boss, segue o tema do boss
+    if (inBossFight && bossState) {
+      if (NIGHT_THEMES.has(bossState.def.themeIdx)) drawStars(bossState.def.themeIdx, 1600);
+    } else if(LEVELS[currentLevel]&&NIGHT_THEMES.has(LEVELS[currentLevel].theme)) {
       drawStars(LEVELS[currentLevel].theme, LEVELS[currentLevel].worldW||2600);
+    }
 
     // Animar nuvens
     clouds.forEach(c=>{
@@ -2771,7 +2774,11 @@ window.addEventListener("DOMContentLoaded", () => {
     scene.physics.world.setBounds(0,0,worldW,514);
     scene.cameras.main.setBounds(0,0,worldW,540);
 
-    const themeIdx = LEVELS[currentLevel] ? LEVELS[currentLevel].theme % THEMES.length : 0;
+    // Fundo dedicado à arena do boss — antes disto o ecrã ficava com o fundo do
+    // nível anterior (desenhado para outro worldW), daí parecer "preso" e desalinhado.
+    const themeIdx = (def.themeIdx != null) ? def.themeIdx : (LEVELS[currentLevel] ? LEVELS[currentLevel].theme % THEMES.length : 0);
+    applyBackground(scene, themeIdx, worldW, []);
+
     const platKey = "platform_t"+themeIdx;
     if(!scene.textures.exists(platKey)) makePlatformTextureThemed(scene, platKey, themeIdx);
     [[800,500,1600,40],[300,380,220,24],[1300,380,220,24]].forEach(([x,y,w,h])=>{
@@ -2803,7 +2810,9 @@ window.addEventListener("DOMContentLoaded", () => {
       const blinkTimer = scene.time.addEvent({ delay: 2600, loop: true, callback: () => doBossBlink(scene) });
       bossTimers.push(blinkTimer);
     } else if (def.movementType === "teleport") {
-      bossOverlay = scene.add.rectangle(worldW/2, 257, worldW, 514, 0x000020, 0.30).setDepth(1);
+      // Véu de sombra suave, ligado à cor do próprio boss (não um bloco opaco fixo)
+      bossOverlay = scene.add.rectangle(worldW/2, 257, worldW, 514, def.color, 0.16).setDepth(1);
+      scene.tweens.add({ targets: bossOverlay, alpha:{from:0.75,to:1}, duration:1900, yoyo:true, repeat:-1, ease:"Sine.easeInOut" });
       const teleTimer = scene.time.addEvent({ delay: 2400, loop: true, callback: () => doBossTeleport(scene) });
       bossTimers.push(teleTimer);
     }
@@ -2818,8 +2827,12 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function spawnBossSprite(scene, def, x) {
-    const boss = malwareGroup.create(x, 380, "vilao_bug");
-    boss.setScale(2.2).setTint(def.color).setData("isBoss", true);
+    const texKey = "boss_"+def.id;
+    const hasCustomTex = scene.textures.exists(texKey);
+    const boss = malwareGroup.create(x, 380, hasCustomTex ? texKey : "vilao_bug");
+    boss.setScale(hasCustomTex ? 1.55 : 2.2);
+    if (!hasCustomTex) boss.setTint(def.color); // rede de segurança, caso a textura não tenha carregado
+    boss.setData("isBoss", true);
     boss.body.setAllowGravity(false);
     boss.setCollideWorldBounds(true); boss.setBounce(1,0);
     bossState.sprite = boss;
@@ -2827,7 +2840,8 @@ window.addEventListener("DOMContentLoaded", () => {
 
     if (def.movementType === "wave") {
       boss.setVelocity(0,0);
-      scene.tweens.add({ targets: boss, scaleX: 2.6, scaleY: 2.6, duration: 700, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+      const pulseScale = boss.scaleX * 1.18; // pulsa ~18% maior, proporcional à escala base
+      scene.tweens.add({ targets: boss, scaleX: pulseScale, scaleY: pulseScale, duration: 700, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
     } else if (def.movementType === "blink" || def.movementType === "teleport") {
       boss.setVelocity(0,0);
     } else {
@@ -2920,6 +2934,8 @@ window.addEventListener("DOMContentLoaded", () => {
       const dir = player.x < malwareObj.x ? -1 : 1;
       player.setVelocityX(dir*280); player.setVelocityY(-220);
       ensureAudio(); SFX.hit();
+      sceneRef.cameras.main.shake(140,0.010);
+      sceneRef.cameras.main.flash(120,180,40,40);
       showFloat(sceneRef, player.x, player.y-60, "⭐ Precisas de Star Power!", "#ffd700");
     }
     return true; // sinaliza a onHitMalware para NÃO aplicar a lógica normal de dano
@@ -3756,6 +3772,7 @@ window.addEventListener("DOMContentLoaded", () => {
     makePlatformTexture(scene);
     makeDoorTexture(scene);
     makeVilaosTextures(scene);
+    makeBossTextures(scene);
     makeSparkTexture(scene);
     makeItemTextures(scene);
     makeVanBertoTexture(scene,"vanberto_open",false,-1);
@@ -4183,6 +4200,176 @@ window.addEventListener("DOMContentLoaded", () => {
       tex.refresh();
     }
   } // fim makeVilaosTextures
+
+  // ── Bosses — silhuetas próprias, uma por boss, para deixarem de ser o
+  //    vilão normal aumentado. Cada textura é desenhada uma única vez. ────
+  function makeBossTextures(scene){
+    const S = 116, C = 58;
+
+    function bossShadow(ctx){
+      ctx.fillStyle="rgba(0,0,0,0.28)";
+      ctx.beginPath(); ctx.ellipse(C,S-14,34,8,0,0,Math.PI*2); ctx.fill();
+    }
+    function glowEye(ctx,x,y,r,color){
+      ctx.shadowColor=color; ctx.shadowBlur=10;
+      ctx.fillStyle=color;
+      ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+      ctx.shadowBlur=0;
+      ctx.fillStyle="rgba(255,255,255,0.85)";
+      ctx.beginPath(); ctx.arc(x-r*0.3,y-r*0.3,r*0.32,0,Math.PI*2); ctx.fill();
+    }
+
+    // ── 1) Monstro da Ignorância — trevas roxas, olho vendado, boca cosida ──
+    if(!scene.textures.exists("boss_monstro_ignorancia")){
+      const tex=scene.textures.createCanvas("boss_monstro_ignorancia",S,S), ctx=tex.getContext();
+      bossShadow(ctx);
+      // corpo irregular (blob) — vários círculos sobrepostos
+      const gr=ctx.createRadialGradient(C-10,C-14,4,C,C,40);
+      gr.addColorStop(0,"#a880ff"); gr.addColorStop(0.45,"#6a30c0"); gr.addColorStop(1,"#20103a");
+      ctx.fillStyle=gr;
+      [[0,0,36],[-24,10,20],[24,10,20],[-14,-24,18],[14,-24,18],[0,26,24]].forEach(([dx,dy,r])=>{
+        ctx.beginPath(); ctx.arc(C+dx,C+dy,r,0,Math.PI*2); ctx.fill();
+      });
+      // contorno
+      ctx.strokeStyle="#1a0a30"; ctx.lineWidth=2.5;
+      ctx.beginPath(); ctx.arc(C,C,38,0,Math.PI*2); ctx.stroke();
+      // corninhos tortos
+      ctx.fillStyle="#3a1a60";
+      ctx.beginPath(); ctx.moveTo(C-22,C-32); ctx.lineTo(C-30,C-48); ctx.lineTo(C-14,C-36); ctx.closePath(); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(C+22,C-32); ctx.lineTo(C+30,C-48); ctx.lineTo(C+14,C-36); ctx.closePath(); ctx.fill();
+      // olho grande vendado (branco + venda em X)
+      ctx.fillStyle="#f0e8ff";
+      ctx.beginPath(); ctx.ellipse(C,C-4,17,11,0,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle="#2a1040"; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.ellipse(C,C-4,17,11,0,0,Math.PI*2); ctx.stroke();
+      ctx.strokeStyle="#160830"; ctx.lineWidth=4; ctx.lineCap="round";
+      ctx.beginPath(); ctx.moveTo(C-15,C-13); ctx.lineTo(C+15,C+5); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(C+15,C-13); ctx.lineTo(C-15,C+5); ctx.stroke();
+      // boca cosida
+      ctx.strokeStyle="#160830"; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(C,C+20,10,0.15*Math.PI,0.85*Math.PI); ctx.stroke();
+      for(let i=0;i<4;i++){
+        const sx=C-6+i*4;
+        ctx.beginPath(); ctx.moveTo(sx,C+17); ctx.lineTo(sx,C+24); ctx.stroke();
+      }
+      // "?" flutuantes — confusão/ignorância
+      ctx.fillStyle="rgba(230,210,255,0.55)"; ctx.font="bold 13px sans-serif"; ctx.textAlign="center";
+      ctx.fillText("?", C-32, C-30); ctx.fillText("?", C+30, C+14);
+      tex.refresh();
+    }
+
+    // ── 2) Vírus Gigante — esfera com espigões, estilo coronavírus ──────
+    if(!scene.textures.exists("boss_virus_gigante")){
+      const tex=scene.textures.createCanvas("boss_virus_gigante",S,S), ctx=tex.getContext();
+      bossShadow(ctx);
+      const bodyR=28;
+      // espigões
+      ctx.strokeStyle="#0f8060"; ctx.lineWidth=3.5; ctx.lineCap="round";
+      const spikes=12;
+      for(let i=0;i<spikes;i++){
+        const a=(Math.PI*2*i)/spikes;
+        const x1=C+Math.cos(a)*bodyR, y1=C+Math.sin(a)*bodyR;
+        const x2=C+Math.cos(a)*(bodyR+13), y2=C+Math.sin(a)*(bodyR+13);
+        ctx.beginPath(); ctx.moveTo(x1,y1); ctx.lineTo(x2,y2); ctx.stroke();
+        ctx.fillStyle= i%2===0 ? "#ff6b5c" : "#ffcf5c";
+        ctx.beginPath(); ctx.arc(x2,y2,4.2,0,Math.PI*2); ctx.fill();
+      }
+      // corpo
+      const gr=ctx.createRadialGradient(C-8,C-8,3,C,C,bodyR);
+      gr.addColorStop(0,"#b8ffe8"); gr.addColorStop(0.45,"#4dd2a0"); gr.addColorStop(1,"#0f6a4e");
+      ctx.fillStyle=gr;
+      ctx.beginPath(); ctx.arc(C,C,bodyR,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle="#0a4a36"; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(C,C,bodyR,0,Math.PI*2); ctx.stroke();
+      // padrão interior (manchas)
+      ctx.fillStyle="rgba(10,90,70,0.35)";
+      [[-10,-6,6],[9,-11,4],[6,9,5],[-8,10,4]].forEach(([dx,dy,r])=>{
+        ctx.beginPath(); ctx.arc(C+dx,C+dy,r,0,Math.PI*2); ctx.fill();
+      });
+      // olhos e boca malvados simples
+      ctx.fillStyle="#fff";
+      ctx.beginPath(); ctx.ellipse(C-8,C-2,5,6,0,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(C+8,C-2,5,6,0,0,Math.PI*2); ctx.fill();
+      ctx.fillStyle="#0a2a1a";
+      ctx.beginPath(); ctx.arc(C-8,C,2.4,0,Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(C+8,C,2.4,0,Math.PI*2); ctx.fill();
+      ctx.strokeStyle="#0a2a1a"; ctx.lineWidth=2;
+      ctx.beginPath(); ctx.arc(C,C+11,7,0.1*Math.PI,0.9*Math.PI); ctx.stroke();
+      tex.refresh();
+    }
+
+    // ── 3) Guardião das Sombras — capa encapuzada, olhos a brilhar ──────
+    if(!scene.textures.exists("boss_guardiao_sombras")){
+      const tex=scene.textures.createCanvas("boss_guardiao_sombras",S,S), ctx=tex.getContext();
+      bossShadow(ctx);
+      // capa — forma triangular com bainha irregular em baixo
+      const gr=ctx.createLinearGradient(0,C-40,0,S-16);
+      gr.addColorStop(0,"#4a4a72"); gr.addColorStop(0.5,"#2a2a48"); gr.addColorStop(1,"#0e0e1c");
+      ctx.fillStyle=gr;
+      ctx.beginPath();
+      ctx.moveTo(C,C-40);
+      ctx.lineTo(C+30,C+24);
+      ctx.lineTo(C+22,C+22); ctx.lineTo(C+14,S-16); ctx.lineTo(C+5,C+26);
+      ctx.lineTo(C-5,C+26); ctx.lineTo(C-14,S-16); ctx.lineTo(C-22,C+22);
+      ctx.lineTo(C-30,C+24);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle="#000"; ctx.lineWidth=2; ctx.stroke();
+      // capuz — sombra mais escura no topo
+      ctx.fillStyle="#08081a";
+      ctx.beginPath(); ctx.ellipse(C,C-18,17,20,0,0,Math.PI*2); ctx.fill();
+      // olhos brilhantes dentro do capuz
+      glowEye(ctx, C-7, C-18, 4.2, "#7fe0ff");
+      glowEye(ctx, C+7, C-18, 4.2, "#7fe0ff");
+      tex.refresh();
+    }
+
+    // ── 4) Poluidor Mecânico — robô industrial enferrujado, com chaminé ─
+    if(!scene.textures.exists("boss_poluidor_mecanico")){
+      const tex=scene.textures.createCanvas("boss_poluidor_mecanico",S,S), ctx=tex.getContext();
+      bossShadow(ctx);
+      // fumo estático por cima da chaminé
+      ctx.fillStyle="rgba(120,120,110,0.45)";
+      [[C-2,C-46,7],[C+3,C-54,9],[C-4,C-62,7]].forEach(([x,y,r])=>{
+        ctx.beginPath(); ctx.arc(x,y,r,0,Math.PI*2); ctx.fill();
+      });
+      // chaminé
+      ctx.fillStyle="#5a5a4a";
+      ctx.fillRect(C-6,C-40,12,20);
+      ctx.strokeStyle="#2a2a20"; ctx.lineWidth=1.5; ctx.strokeRect(C-6,C-40,12,20);
+      // corpo — caixa metálica com gradiente oliva/ferrugem
+      const gr=ctx.createLinearGradient(C-30,C-22,C+30,C+26);
+      gr.addColorStop(0,"#9aa878"); gr.addColorStop(0.5,"#7a8a5c"); gr.addColorStop(1,"#5a6440");
+      ctx.fillStyle=gr;
+      rrPath(ctx,C-30,C-22,60,48,8); ctx.fill();
+      ctx.strokeStyle="#3a4028"; ctx.lineWidth=2.5; ctx.stroke();
+      // rebites
+      ctx.fillStyle="#2f3320";
+      [[-24,-16],[24,-16],[-24,20],[24,20]].forEach(([dx,dy])=>{
+        ctx.beginPath(); ctx.arc(C+dx,C+dy,2.2,0,Math.PI*2); ctx.fill();
+      });
+      // engrenagens nos ombros
+      [[-30,-2],[30,-2]].forEach(([dx,dy])=>{
+        const gx=C+dx, gy=C+dy;
+        ctx.fillStyle="#4a4a3a";
+        for(let i=0;i<8;i++){
+          const a=(Math.PI*2*i)/8;
+          ctx.save(); ctx.translate(gx,gy); ctx.rotate(a);
+          ctx.fillRect(-2,-11,4,5);
+          ctx.restore();
+        }
+        ctx.beginPath(); ctx.arc(gx,gy,7,0,Math.PI*2); ctx.fill();
+        ctx.fillStyle="#8a8a70"; ctx.beginPath(); ctx.arc(gx,gy,3,0,Math.PI*2); ctx.fill();
+      });
+      // olho único robótico, vermelho
+      glowEye(ctx, C, C-2, 7, "#ff4030");
+      // grelha/boca de ventilação
+      ctx.strokeStyle="#2f3320"; ctx.lineWidth=2;
+      for(let i=0;i<3;i++){
+        ctx.beginPath(); ctx.moveTo(C-10,C+14+i*4); ctx.lineTo(C+10,C+14+i*4); ctx.stroke();
+      }
+      tex.refresh();
+    }
+  }
 
   function makeSparkTexture(scene){
     if(scene.textures.exists("spark_item")) return;
