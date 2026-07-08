@@ -6,21 +6,17 @@
 // Rastreio paralelo guardado em localStorage — não interfere com pontuação nem lógica de jogo.
 
 import { LEVELS } from "./data-levels.js";
-
-export const STARS_SAVE_KEY = "vanbertos_stars_v1";
+import { loadNamespace, saveNamespace } from "./storage.js";
 
 export let levelStars = {};           // { [levelIdx]: { secret:bool, noDamage:bool, firstTry:bool } }
 let secretsFoundThisLevel = 0;        // reposto em cada loadLevel
 let quizFirstTryThisLevel = false;
 
 export function loadStars() {
-  try {
-    const d = JSON.parse(localStorage.getItem(STARS_SAVE_KEY) || "{}");
-    if (d && typeof d === "object") levelStars = d;
-  } catch {}
+  levelStars = loadNamespace("stars", {});
 }
 export function saveStars() {
-  try { localStorage.setItem(STARS_SAVE_KEY, JSON.stringify(levelStars)); } catch {}
+  saveNamespace("stars", levelStars);
 }
 loadStars();
 

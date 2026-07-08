@@ -16,11 +16,12 @@ import { PRAISE, PAUSE_TIPS, LEVEL_ENTRY_PHRASES, DYNAMIC_MSGS_CORRECT, DYNAMIC_
          VB_LEVEL_INTRO, VB_HIT, VB_QUIZ_CORRECT, VB_QUIZ_WRONG, VB_STAR_POWER, VB_PERFECT_LEVEL } from "./data-flavor.js";
 import { ensureAudio, beep, SFX, isMuted, setMuted, toggleMuted } from "./audio.js";
 import { starsForLevel, totalStarsEarned, resetLevelStarTracking, finalizeLevelStars,
-         resetAllStars, STARS_SAVE_KEY } from "./stars.js";
+         resetAllStars } from "./stars.js";
 import { unlockedAchievements, checkAchievements, onSecretFoundForAchievements,
          onHistoryReadForAchievements, onCorrectAnswerForAchievements, renderAchievements,
-         resetAchievements, ACHIEVEMENTS_SAVE_KEY } from "./achievements.js";
+         resetAchievements } from "./achievements.js";
 import { BOSS_BY_LEVEL } from "./data-bosses.js";
+import { loadNamespace, saveNamespace, clearNamespace } from "./storage.js";
 
 window.addEventListener("DOMContentLoaded", () => {
 
@@ -65,7 +66,10 @@ window.addEventListener("DOMContentLoaded", () => {
   function vbSayRandom(arr,type,duration){vbSay(arr[Math.floor(Math.random()*arr.length)],type,duration);}
 
   // ===== Guardar =====
-  const SAVE_KEY = "vanbertos_dia_crianca_v1";
+  // "settings" guarda apenas preferências (som, alto contraste) — nunca
+  // progresso de jogo. O progresso em curso (nível/pontos/vidas a meio de
+  // uma partida) não é persistido de propósito: quem quer retomar usa o
+  // Mapa, que já sabe até onde cada jogador chegou.
 
   // ===== Gestão de overlay-open (desativa touch quando overlay visível) =====
   function updateOverlayOpenClass() {
@@ -98,13 +102,13 @@ window.addEventListener("DOMContentLoaded", () => {
   ].forEach(el => { if(el) _overlayObserver.observe(el, { attributes: true, attributeFilter: ["class"] }); });
   updateOverlayOpenClass();
   function saveGame() {
-    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ muted: isMuted(), currentLevel, score, lives })); } catch {}
+    const s = loadNamespace("settings", {});
+    s.muted = isMuted();
+    saveNamespace("settings", s);
   }
   function loadGame() {
-    try {
-      const d = JSON.parse(localStorage.getItem(SAVE_KEY) || "{}");
-      if (typeof d.muted === "boolean") setMuted(d.muted);
-    } catch {}
+    const s = loadNamespace("settings", {});
+    if (typeof s.muted === "boolean") setMuted(s.muted);
   }
 
   // ===== Elogios =====
@@ -196,18 +200,15 @@ window.addEventListener("DOMContentLoaded", () => {
   // de progresso construída por cima dos dados já existentes.
   // =====================================================
 
-  const MAP_SAVE_KEY = "vanbertos_map_progress_v1";
   let mapProgress = { highestLevelReached: 0, levelsCompleted: [] };
 
   function loadMapProgress() {
-    try {
-      const d = JSON.parse(localStorage.getItem(MAP_SAVE_KEY) || "{}");
-      if (typeof d.highestLevelReached === "number") mapProgress.highestLevelReached = d.highestLevelReached;
-      if (Array.isArray(d.levelsCompleted)) mapProgress.levelsCompleted = d.levelsCompleted;
-    } catch {}
+    const d = loadNamespace("map", {});
+    if (typeof d.highestLevelReached === "number") mapProgress.highestLevelReached = d.highestLevelReached;
+    if (Array.isArray(d.levelsCompleted)) mapProgress.levelsCompleted = d.levelsCompleted;
   }
   function saveMapProgress() {
-    try { localStorage.setItem(MAP_SAVE_KEY, JSON.stringify(mapProgress)); } catch {}
+    saveNamespace("map", mapProgress);
   }
   loadMapProgress(); // carregar logo no arranque — disponível mesmo antes do Phaser iniciar
   // Chamado quando um nível é concluído (porta aberta com sucesso)
@@ -324,18 +325,13 @@ window.addEventListener("DOMContentLoaded", () => {
 
   // Reacções extras do VanBerto ao completar cada conjunto
 
-  // Chave de save dos artefactos — separada das estrelas para não interferir
-  const ARTEFACTS_SAVE_KEY = "vanbertos_artefacts_v1";
   let collectedArtefacts = {}; // { [artIdx]: true } — chave é o índice no ARTEFACTS (0-19), não a posição em LEVELS
 
   function loadArtefacts() {
-    try {
-      const d = JSON.parse(localStorage.getItem(ARTEFACTS_SAVE_KEY) || "{}");
-      if (d && typeof d === "object") collectedArtefacts = d;
-    } catch {}
+    collectedArtefacts = loadNamespace("artefacts", {});
   }
   function saveArtefacts() {
-    try { localStorage.setItem(ARTEFACTS_SAVE_KEY, JSON.stringify(collectedArtefacts)); } catch {}
+    saveNamespace("artefacts", collectedArtefacts);
   }
   loadArtefacts();
 
@@ -373,8 +369,11 @@ window.addEventListener("DOMContentLoaded", () => {
       globalStats.gamesPlayed = 0;
       if (typeof saveGlobalStats === "function") saveGlobalStats();
     }
-    // Save da partida em curso (nível/pontos/vidas) e estatísticas da sessão de quiz
-    try { localStorage.removeItem(SAVE_KEY); } catch {}
+    // Preferência de som — mantém o comportamento anterior (reset também a apaga,
+    // voltando ao som ligado por omissão); o alto contraste NÃO é tocado aqui.
+    const s = loadNamespace("settings", {});
+    delete s.muted;
+    saveNamespace("settings", s);
     resetQuizStats();
     Object.keys(usedQuizByLevel).forEach(k => usedQuizByLevel[k].clear());
     Object.keys(usedQuizByTheme).forEach(k => usedQuizByTheme[k].clear());
@@ -5852,10 +5851,12 @@ window.addEventListener("DOMContentLoaded", () => {
     function applyHC(on) {
       hcOn = on;
       document.body.classList.toggle("hc-mode", on);
-      try { localStorage.setItem("vanbertos_hc", on ? "1" : "0"); } catch {}
+      const s = loadNamespace("settings", {});
+      s.hc = on;
+      saveNamespace("settings", s);
     }
     // Restaurar preferência guardada
-    try { if (localStorage.getItem("vanbertos_hc") === "1") applyHC(true); } catch {}
+    if (loadNamespace("settings", {}).hc === true) applyHC(true);
     // Tecla H
     window.addEventListener("keydown", e => {
       if (e.key?.toLowerCase() === "h" && !e.target.matches("input")) {
@@ -5930,7 +5931,6 @@ window.addEventListener("DOMContentLoaded", () => {
   // =====================================================
   // ===== ESTATÍSTICAS GLOBAIS — rastreio persistente =====
   // =====================================================
-  const GLOBAL_STATS_KEY = "vanbertos_global_stats_v1";
   let globalStats = {
     totalPlayTime: 0,        // segundos
     enemiesDefeated: 0,
@@ -5945,17 +5945,13 @@ window.addEventListener("DOMContentLoaded", () => {
   let _statsSessionStart = Date.now();
 
   function loadGlobalStats() {
-    try {
-      const d = JSON.parse(localStorage.getItem(GLOBAL_STATS_KEY) || "{}");
-      if (d && typeof d === "object") {
-        Object.keys(globalStats).forEach(k => {
-          if (typeof d[k] === "number") globalStats[k] = d[k];
-        });
-      }
-    } catch {}
+    const d = loadNamespace("globalStats", {});
+    Object.keys(globalStats).forEach(k => {
+      if (typeof d[k] === "number") globalStats[k] = d[k];
+    });
   }
   function saveGlobalStats() {
-    try { localStorage.setItem(GLOBAL_STATS_KEY, JSON.stringify(globalStats)); } catch {}
+    saveNamespace("globalStats", globalStats);
   }
   function updatePlayTime() {
     const elapsed = Math.floor((Date.now() - _statsSessionStart) / 1000);
@@ -6226,7 +6222,9 @@ window.addEventListener("DOMContentLoaded", () => {
   document.getElementById("optBtnHC")?.addEventListener("click", () => {
     const hcOn = document.body.classList.contains("hc-mode");
     document.body.classList.toggle("hc-mode", !hcOn);
-    try { localStorage.setItem("vanbertos_hc", !hcOn ? "1" : "0"); } catch {}
+    const s = loadNamespace("settings", {});
+    s.hc = !hcOn;
+    saveNamespace("settings", s);
     syncOptionsUI();
   });
   document.getElementById("optBtnTouch")?.addEventListener("click", () => {

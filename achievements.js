@@ -5,31 +5,24 @@ import { LEVELS } from "./data-levels.js";
 import { ACHIEVEMENTS_DEFS } from "./data-progression.js";
 import { ensureAudio, beep } from "./audio.js";
 import { levelStars, starsForLevel, incrementSecretsFound, markFirstTryThisLevel } from "./stars.js";
-
-export const ACHIEVEMENTS_SAVE_KEY = "vanbertos_achievements_v1";
+import { loadNamespace, saveNamespace } from "./storage.js";
 
 export let unlockedAchievements = {}; // { [id]: true }
 let historiesReadCount = 0;
 let correctAnswersTotal = 0;
 
 export function loadAchievements() {
-  try {
-    const d = JSON.parse(localStorage.getItem(ACHIEVEMENTS_SAVE_KEY) || "{}");
-    if (d && typeof d === "object") {
-      unlockedAchievements = d.unlocked || {};
-      historiesReadCount = d.historiesReadCount || 0;
-      correctAnswersTotal = d.correctAnswersTotal || 0;
-    }
-  } catch {}
+  const d = loadNamespace("achievements", {});
+  unlockedAchievements = d.unlocked || {};
+  historiesReadCount = d.historiesReadCount || 0;
+  correctAnswersTotal = d.correctAnswersTotal || 0;
 }
 export function saveAchievements() {
-  try {
-    localStorage.setItem(ACHIEVEMENTS_SAVE_KEY, JSON.stringify({
-      unlocked: unlockedAchievements,
-      historiesReadCount,
-      correctAnswersTotal
-    }));
-  } catch {}
+  saveNamespace("achievements", {
+    unlocked: unlockedAchievements,
+    historiesReadCount,
+    correctAnswersTotal
+  });
 }
 loadAchievements();
 
