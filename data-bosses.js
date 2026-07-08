@@ -13,6 +13,7 @@ export const BOSSES = [
     name: "Monstro da Ignorância",
     emoji: "👾",
     color: 0x8a5cff,
+    movementType: "blink",   // some e reaparece noutra plataforma
     intro: "Sem saber, não há poder! Vou apagar tudo o que aprendeste!",
     defeatLine: "Nooo! O conhecimento é mais forte! 📚✨",
     collectKind: "estrela",  // tem de existir em ITEM_LABELS/ITEM_TINTS/keyMap
@@ -26,6 +27,7 @@ export const BOSSES = [
     name: "Vírus Gigante",
     emoji: "🦠",
     color: 0x4dd2a0,
+    movementType: "wave",    // flutua em onda, pulsa de tamanho
     intro: "Vou espalhar-me por todo o lado!",
     defeatLine: "Argh! Vacinado... derrotado! 💉",
     collectKind: "heart",
@@ -39,6 +41,7 @@ export const BOSSES = [
     name: "Guardião das Sombras",
     emoji: "🌑",
     color: 0x3a3a5c,
+    movementType: "teleport", // arena escura, teleporta-se entre 3 pontos
     intro: "Nas sombras, ninguém te protege!",
     defeatLine: "A luz da proteção venceu! 🛡️✨",
     collectKind: "medalha",
@@ -52,6 +55,9 @@ export const BOSSES = [
     name: "Poluidor Mecânico",
     emoji: "🏭",
     color: 0x7a8a5c,
+    movementType: "patrol",
+    patrolSpeed: 150,        // mais rápido — sensação industrial
+    movingArena: true,       // arena com plataformas móveis (reaproveita o sistema existente)
     intro: "O planeta é meu para sujar!",
     defeatLine: "O verde venceu o cinzento! 🌱",
     collectKind: "brinquedo",

@@ -2751,6 +2751,7 @@ window.addEventListener("DOMContentLoaded", () => {
   // =====================================================================
   let inBossFight = false;
   let bossState = null; // { def, sprite, hp, phase, collected, onComplete, hitCooldownUntil }
+  let bossOverlay = null; // rectangle usado pelo Guardião das Sombras
 
   function startBossFight(scene, levelJustCompleted, onComplete) {
     const def = BOSS_BY_LEVEL[levelJustCompleted];
@@ -2763,6 +2764,8 @@ window.addEventListener("DOMContentLoaded", () => {
     enemyTimers.forEach(t=>{try{t.remove(false);}catch{}}); enemyTimers=[];
     bossTimers.forEach(t=>{try{t.remove(false);}catch{}}); bossTimers=[];
     platforms.clear(true,true); itemsGroup.clear(true,true); malwareGroup.clear(true,true);
+    clearMovingPlatforms();
+    if(bossOverlay){ try{bossOverlay.destroy();}catch{} bossOverlay=null; }
     if(door){ door.destroy(); door=null; }
 
     const worldW = 1600;
@@ -2788,6 +2791,24 @@ window.addEventListener("DOMContentLoaded", () => {
     const starTimer = scene.time.addEvent({ delay: 1000, loop: true, callback: () => spawnBossStarItem(scene) });
     bossTimers.push(starTimer);
 
+    if (def.movingArena) {
+      spawnMovingPlatforms(scene, {
+        theme: LEVELS[currentLevel] ? LEVELS[currentLevel].theme : 0,
+        movingPlatforms: [
+          { x: 550, y: 430, w: 190, h: 22, rangeX: 220, speed: 95 },
+          { x: 1050, y: 430, w: 190, h: 22, rangeY: 90, speed: 75 }
+        ]
+      });
+    }
+    if (def.movementType === "blink") {
+      const blinkTimer = scene.time.addEvent({ delay: 2600, loop: true, callback: () => doBossBlink(scene) });
+      bossTimers.push(blinkTimer);
+    } else if (def.movementType === "teleport") {
+      bossOverlay = scene.add.rectangle(worldW/2, 257, worldW, 514, 0x000020, 0.30).setDepth(1);
+      const teleTimer = scene.time.addEvent({ delay: 2400, loop: true, callback: () => doBossTeleport(scene) });
+      bossTimers.push(teleTimer);
+    }
+
     hudText.setText(`${def.emoji} ${def.name}`);
     tipText.setText("⭐ Precisas de Star Power para atingir o boss! Foge dele até apanhares uma estrela.");
     vbSay(def.intro, "warn", 4000);
@@ -2802,8 +2823,17 @@ window.addEventListener("DOMContentLoaded", () => {
     boss.setScale(2.2).setTint(def.color).setData("isBoss", true);
     boss.body.setAllowGravity(false);
     boss.setCollideWorldBounds(true); boss.setBounce(1,0);
-    boss.setVelocityX(-110);
     bossState.sprite = boss;
+    bossState.baseX = x; bossState.baseY = 380;
+
+    if (def.movementType === "wave") {
+      boss.setVelocity(0,0);
+      scene.tweens.add({ targets: boss, scaleX: 2.6, scaleY: 2.6, duration: 700, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
+    } else if (def.movementType === "blink" || def.movementType === "teleport") {
+      boss.setVelocity(0,0);
+    } else {
+      boss.setVelocityX(-(def.patrolSpeed || 110));
+    }
   }
 
   // Mantém sempre uma estrela ⭐ disponível na arena enquanto o boss não foi enfraquecido —
@@ -2820,11 +2850,52 @@ window.addEventListener("DOMContentLoaded", () => {
     scene.tweens.add({targets:it,y:it.y-8,duration:820,yoyo:true,repeat:-1,ease:"Sine.easeInOut"});
   }
 
+  // ---- Movimento "blink" (Monstro da Ignorância): some e reaparece noutro sítio ----
+  function doBossBlink(scene) {
+    if (!inBossFight || !bossState || bossState.phase !== "platform") return;
+    const b = bossState.sprite;
+    if (!b || !b.active) return;
+    scene.tweens.add({ targets:b, alpha:0, duration:220, onComplete: () => {
+      if (!bossState || !bossState.sprite || !bossState.sprite.active) return;
+      const spots = [350, 800, 1250];
+      const nx = spots[Math.floor(Math.random()*spots.length)];
+      b.x = nx; b.y = 380;
+      if (b.body) b.body.reset(nx, 380);
+      showFloat(scene, nx, 320, "❓", "#8a5cff");
+      scene.tweens.add({ targets:b, alpha:1, duration:220 });
+    }});
+  }
+
+  // ---- Movimento "teleport" (Guardião das Sombras): salta entre 3 pontos fixos ----
+  function doBossTeleport(scene) {
+    if (!inBossFight || !bossState || bossState.phase !== "platform") return;
+    const b = bossState.sprite;
+    if (!b || !b.active) return;
+    const spots = [300, 800, 1300];
+    const nx = spots[Math.floor(Math.random()*spots.length)];
+    scene.cameras.main.flash(120, 20, 20, 50);
+    b.x = nx; b.y = 380;
+    if (b.body) b.body.reset(nx, 380);
+    ensureAudio(); beep({freq:220,dur:0.10,type:"sawtooth",vol:0.05,slideTo:120});
+  }
+
   function updateBossFight(scene) {
     if (!inBossFight || !bossState || !bossState.sprite || !bossState.sprite.active) return;
+    if (bossState.phase !== "platform") return;
     const b = bossState.sprite;
-    if (b.x < 250) b.setVelocityX(110);
-    if (b.x > 1600-250) b.setVelocityX(-110);
+    const mt = bossState.def.movementType;
+    if (mt === "wave") {
+      const t = scene.time.now * 0.0016;
+      const range = 480;
+      b.x = bossState.baseX - 700 + Math.sin(t) * range; // oscila em torno do centro da arena
+      b.y = bossState.baseY + Math.sin(t*1.7) * 44;
+      if (b.body) b.body.reset(b.x, b.y);
+    } else if (mt === "patrol" || !mt) {
+      const speed = bossState.def.patrolSpeed || 110;
+      if (b.x < 250) b.setVelocityX(speed);
+      if (b.x > 1600-250) b.setVelocityX(-speed);
+    }
+    // "blink" e "teleport" são geridos pelos timers próprios (doBossBlink/doBossTeleport)
   }
 
   // Chamado a partir do TOPO de onHitMalware — intercepta QUALQUER colisão com o boss
@@ -2900,6 +2971,7 @@ window.addEventListener("DOMContentLoaded", () => {
       ensureAudio(); SFX.win();
       const finished = bossState.onComplete;
       player.setAlpha(1);
+      if(bossOverlay){ try{bossOverlay.destroy();}catch{} bossOverlay=null; }
       inBossFight = false; bossState = null;
       awaitingQuiz = false;
       scene_resumeAfterBoss();
