@@ -19,7 +19,7 @@ import { THEMES } from "./data-levels.js";
 
 let bgGraphics, farGraphics, hillsGraphics, groundGraphics, decorGraphics;
 let platDecorGfx, sunGraphics, moonGraphics, starGraphics, doorGlowGfx;
-let bgConfetti = [];
+export let bgConfetti = [];
 let platDecorData = [];
 let footStepTimer = 0;
 
