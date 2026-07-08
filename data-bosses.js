@@ -66,7 +66,7 @@ export const BOSSES = [
     defeatLine: "O verde venceu o cinzento! 🌱",
     collectKind: "brinquedo",
     collectCount: 5,
-    quizTheme: "sustent",
+    quizTheme: "ambiente",
     hp: 3,
     themeIdx: 9                // âmbar dourado enevoado — céu poluído, ainda de dia
   }

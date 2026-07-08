@@ -165,6 +165,78 @@ console.log("\n🏆 achievements.js");
   });
 }
 
+// ===== Integridade cruzada dos ficheiros de dados =====
+// Isto existe por causa de um bug real encontrado ao escrever estes testes:
+// data-bosses.js tinha um quizTheme ("sustent") que não existia em
+// QUIZ_BY_THEME (data-quiz.js) — o jogo não dava erro, só mostrava perguntas
+// erradas (caía silenciosamente no fallback "historia"). Estes testes
+// apanham exatamente esse tipo de desalinhamento entre ficheiros de dados,
+// incluindo o caso clássico de alguém publicar uma versão desatualizada de
+// um dos ficheiros data-*.js sem atualizar os outros.
+console.log("\n🔗 Integridade cruzada entre ficheiros de dados");
+{
+  const { THEMES, LEVELS } = await import("../data-levels.js");
+  const { HISTORY, QUIZ_BY_THEME, QUIZ_ARTICLE } = await import("../data-quiz.js");
+  const { MAP_REGIONS, ARTEFACTS } = await import("../data-progression.js");
+  const { BOSSES } = await import("../data-bosses.js");
+
+  test("THEMES, LEVELS, HISTORY e ARTEFACTS têm todos o mesmo tamanho (20)", () => {
+    assertEqual(LEVELS.length, THEMES.length, "LEVELS vs THEMES");
+    assertEqual(LEVELS.length, HISTORY.length, "LEVELS vs HISTORY");
+    assertEqual(LEVELS.length, ARTEFACTS.length, "LEVELS vs ARTEFACTS");
+  });
+
+  test("todos os LEVELS[].quizTheme existem em QUIZ_BY_THEME", () => {
+    const missing = LEVELS
+      .map((L, i) => ({ i, theme: L.quizTheme }))
+      .filter(({ theme }) => !(theme in QUIZ_BY_THEME));
+    assertTrue(missing.length === 0,
+      `Temas em falta: ${missing.map(m => `nível ${m.i + 1} → "${m.theme}"`).join(", ")}`);
+  });
+
+  test("todos os LEVELS[].quizTheme têm entrada em QUIZ_ARTICLE", () => {
+    const missing = LEVELS
+      .map((L, i) => ({ i, theme: L.quizTheme }))
+      .filter(({ theme }) => !(theme in QUIZ_ARTICLE));
+    assertTrue(missing.length === 0,
+      `Sem artigo: ${missing.map(m => `nível ${m.i + 1} → "${m.theme}"`).join(", ")}`);
+  });
+
+  test("todos os BOSSES[].quizTheme existem em QUIZ_BY_THEME", () => {
+    const missing = BOSSES
+      .map(b => ({ id: b.id, theme: b.quizTheme }))
+      .filter(({ theme }) => !(theme in QUIZ_BY_THEME));
+    assertTrue(missing.length === 0,
+      `Temas em falta nos bosses: ${missing.map(m => `${m.id} → "${m.theme}"`).join(", ")}`);
+  });
+
+  test("todos os BOSSES[].afterLevel apontam para um nível válido", () => {
+    const bad = BOSSES.filter(b => b.afterLevel < 0 || b.afterLevel >= LEVELS.length);
+    assertTrue(bad.length === 0, `afterLevel inválido: ${bad.map(b => b.id).join(", ")}`);
+  });
+
+  test("todos os LEVELS[].theme apontam para um THEMES válido", () => {
+    const bad = LEVELS
+      .map((L, i) => ({ i, theme: L.theme }))
+      .filter(({ theme }) => theme < 0 || theme >= THEMES.length);
+    assertTrue(bad.length === 0, `theme inválido: ${bad.map(b => `nível ${b.i + 1}`).join(", ")}`);
+  });
+
+  test("MAP_REGIONS cobre todos os níveis exatamente uma vez", () => {
+    const allLevelIdxs = MAP_REGIONS.flatMap(r => r.levels);
+    const uniqueIdxs = new Set(allLevelIdxs);
+    assertEqual(allLevelIdxs.length, uniqueIdxs.size, "há níveis repetidos em mais do que uma região");
+    assertEqual(uniqueIdxs.size, LEVELS.length, "nem todos os níveis estão atribuídos a uma região");
+  });
+
+  test("cada LEVELS[].artIdx é um índice válido em ARTEFACTS", () => {
+    const bad = LEVELS
+      .map((L, i) => ({ i, artIdx: L.artIdx }))
+      .filter(({ artIdx }) => artIdx == null || artIdx < 0 || artIdx >= ARTEFACTS.length);
+    assertTrue(bad.length === 0, `artIdx inválido: ${bad.map(b => `nível ${b.i + 1}`).join(", ")}`);
+  });
+}
+
 // ===== Resumo =====
 console.log(`\n${"-".repeat(40)}`);
 console.log(`✅ ${passed} passaram, ❌ ${failed} falharam`);
