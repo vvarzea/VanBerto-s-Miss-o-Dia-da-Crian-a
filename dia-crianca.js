@@ -2768,6 +2768,7 @@ window.addEventListener("DOMContentLoaded", () => {
     bossTimers.forEach(t=>{try{t.remove(false);}catch{}}); bossTimers=[];
     platforms.clear(true,true); itemsGroup.clear(true,true); malwareGroup.clear(true,true);
     clearMovingPlatforms();
+    clearTrampolines(); // sem isto, um trampolim do nível anterior ficava "pendurado" na arena do boss
     // Decorações do nível anterior (balões, borboletas/abelhas, flores nas plataformas) —
     // sem isto ficavam por destruir e continuavam visíveis/a voar durante o boss.
     balloons.forEach(b=>{ if(b.sprite) b.sprite.destroy(); if(b.gfx) b.gfx.destroy(); }); balloons=[];
