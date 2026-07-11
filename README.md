@@ -128,6 +128,130 @@
 
 # 
 
+# \## 4 Mundos a sério (nova)
+
+# 
+
+# O mapa passou de 6 regiões (com níveis misturados entre si) para \*\*4 mundos\*\*,
+
+# cada um com exactamente 5 níveis seguidos e o seu próprio boss no fim:
+
+# 
+
+# \- \*\*Reino da Educação\*\* — níveis 1-5 → boss Monstro da Ignorância
+
+# \- \*\*Vale da Saúde\*\* — níveis 6-10 → boss Vírus Gigante
+
+# \- \*\*Fortaleza da Proteção\*\* — níveis 11-15 → boss Guardião das Sombras
+
+# \- \*\*Cidade do Mundo Moderno\*\* — níveis 16-20 → boss Poluidor Mecânico
+
+# &#x20; (este último aparece depois do nível 19 — fica ainda o nível 20,
+
+# &#x20; "Direitos Digitais", como epílogo antes do ecrã de vitória final, tal
+
+# &#x20; como já acontecia antes desta reorganização.)
+
+# 
+
+# Os 20 níveis em `data-levels.js` foram reordenados fisicamente para ficarem
+
+# em blocos contíguos por mundo (só 5 objetos mudaram de posição — o resto
+
+# manteve-se igual). `artIdx` (ligação a `HISTORY`/`ARTEFACTS`/`NPC\_SIGNS`) não
+
+# muda com a posição, por isso nenhum conteúdo textual ficou desalinhado —
+
+# confirmado pelos testes automáticos (`node tests/run-tests.mjs`, 24/24 OK).
+
+# 
+
+# \*\*Bloqueio entre mundos\*\*: ao terminar o último nível de um mundo (com ou
+
+# sem boss), o jogo já não avança sozinho — mostra uma pequena celebração
+
+# ("Mundo Completo! 🎉") e volta sempre ao mapa. O mundo seguinte só aparece
+
+# desbloqueado no mapa depois de o anterior estar 100% concluído (a lógica de
+
+# bloqueio do mapa já existia — `regionStatus()` — só precisava de blocos
+
+# contíguos para funcionar como esperado).
+
+# 
+
+# \*\*Nota sobre progresso guardado\*\*: como 5 níveis mudaram de posição (do
+
+# antigo "Vale da Saúde/Fortaleza" espalhados), progresso já guardado no
+
+# browser antes desta atualização pode ficar ligeiramente desalinhado nesses
+
+# níveis específicos. Vale a pena recomeçar o progresso (ou aceitar pequenas
+
+# inconsistências pontuais) depois de atualizares os ficheiros.
+
+# 
+
+# \## Fase "Mundo Vivo" — cinemáticas, portais e NPCs (nova)
+
+# 
+
+# Dois ficheiros novos, 100% aditivos:
+
+# 
+
+# \- \*\*`data-story.js`\*\* — dados narrativos:
+
+# &#x20; `REGION\_INTRO` (falas do cartão de entrada de cada região), `BOSS\_OBJECTIVE`
+
+# &#x20; (explica o que fazer em cada boss), `BOSS\_INTRO\_VB` / `BOSS\_VICTORY\_VB`
+
+# &#x20; (falas genéricas do VanBerto's antes/depois de um boss), `NPC\_SIGNS`
+
+# &#x20; (um letreiro por nível, indexado por `artIdx`).
+
+# \- \*\*`cinematics.js`\*\* — motor de cinemáticas, sem dependências:
+
+# &#x20; `playCinematic(slides, onComplete)` mostra barras de cinema + caixa de
+
+# &#x20; diálogo (avança ao toque, com botão "Saltar"); `playTitleCard(data, onComplete)`
+
+# &#x20; mostra o cartão de título de uma região. Cria o seu próprio DOM em runtime,
+
+# &#x20; tal como `hitFlash`/`bonusStars` já faziam — não foi preciso mexer no `index.html`.
+
+# 
+
+# O que mudou em `dia-crianca.js`:
+
+# 
+
+# \- \*\*Bosses\*\*: antes do combate, `startBossFight` mostra uma cinemática
+
+# &#x20; (VanBerto's → fala do boss → objetivo claro) antes de qualquer inimigo se
+
+# &#x20; mexer — o boss começa numa fase `"intro"` congelada. Depois de vencido,
+
+# &#x20; mostra uma cinemática de vitória e só depois aparece um \*\*portal\*\* — o
+
+# &#x20; jogador tem de caminhar até ele para avançar, em vez de seguir automaticamente.
+
+# \- \*\*Regiões\*\*: ao entrar pela primeira vez numa região (pelo mapa ou a jogar
+
+# &#x20; sequencialmente), aparece um cartão de título com o ícone/nome da região e
+
+# &#x20; 2 falas do VanBerto's, antes do já existente ecrã de transição de nível.
+
+# &#x20; Só aparece uma vez por região — revisitas não repetem a cinemática.
+
+# \- \*\*Letreiros/NPCs\*\*: cada um dos 20 níveis normais tem agora um pequeno
+
+# &#x20; letreiro/personagem que a criança encontra a caminhar (sem pausar o jogo);
+
+# &#x20; ao aproximar-se, mostra uma curiosidade curta no balão de fala do VanBerto's.
+
+# 
+
 # \## Verificação feita
 
 # 
@@ -150,3 +274,25 @@
 
 
 
+
+# ## Bosses — fases de raiva, falas dinâmicas e ataque especial (nova)
+
+Todos os bosses ganharam **3 fases de raiva** ligadas ao HP (3/2/1): a cada
+vida perdida ficam mais rápidos (timers de movimento/ataque acelerados 35% e
+depois 70%), mostram um ícone de emoção (😊→😠→😡) e dizem uma fala curta e
+flutuante — sem pausar o jogo. O ecrã de vitória de boss também ficou mais
+festivo (pose de salto do VanBerto's, segunda onda de confetti, pequeno
+acorde final).
+
+O **Monstro da Ignorância** deixou de usar a estrela ⭐ genérica para lhe
+fazer dano: agora tem um ataque especial próprio, o **Raio do Conhecimento**
+(`specialAttack` em `data-bosses.js`). Apanhando 5 livros de conhecimento
+(tom azulado, reaproveita `item_livro`) o raio dispara sozinho — precisa de
+3 cargas completas para esvaziar o hp:3 do boss. Cada item mostra uma frase
+muito curta ("Ler ajuda-nos a pensar.") quase invisível, sem interromper o
+ritmo. Tocar neste boss dói SEMPRE (já não há Star Power a "desbloquear" o
+toque) — o único caminho é o ataque nomeado.
+
+Estrutura pensada para se repetir noutros bosses no futuro: basta acrescentar
+`specialAttack` (nome, chargeCount, chargeFacts) à definição do boss em
+`data-bosses.js` — o motor do jogo já trata do resto automaticamente.

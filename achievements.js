@@ -42,7 +42,7 @@ export function unlockAchievement(id) {
   showAchievementToast(def);
 }
 
-export function showAchievementToast(def) {
+export function showAchievementToast(def, label = "Conquista desbloqueada!") {
   const host = document.getElementById("achievementToastHost");
   if (!host) return;
   const toast = document.createElement("div");
@@ -50,7 +50,7 @@ export function showAchievementToast(def) {
   toast.innerHTML = `
     <div class="achv-toast-icon">${def.tier}</div>
     <div class="achv-toast-body">
-      <p class="achv-toast-label">Conquista desbloqueada!</p>
+      <p class="achv-toast-label">${label}</p>
       <p class="achv-toast-name">${def.name}</p>
     </div>
   `;
@@ -70,7 +70,7 @@ export function checkAchievements(levelsCompletedCount) {
   const totalLevels = LEVELS.length;
   if (levelsCompletedCount >= 1) unlockAchievement("primeiros_passos");
   if (historiesReadCount >= 10) unlockAchievement("curioso");
-  if (correctAnswersTotal >= 25) unlockAchievement("sabio");
+  if (correctAnswersTotal >= 20) unlockAchievement("sabio");
   if (levelsCompletedCount >= totalLevels) unlockAchievement("guardiao");
 
   // Mestre VanBerto's — todas as perguntas respondidas à primeira tentativa

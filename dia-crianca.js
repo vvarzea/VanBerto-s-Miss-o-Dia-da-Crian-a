@@ -19,8 +19,10 @@ import { starsForLevel, totalStarsEarned, resetLevelStarTracking, finalizeLevelS
          resetAllStars } from "./stars.js";
 import { unlockedAchievements, checkAchievements, onSecretFoundForAchievements,
          onHistoryReadForAchievements, onCorrectAnswerForAchievements, renderAchievements,
-         resetAchievements } from "./achievements.js";
+         resetAchievements, showAchievementToast } from "./achievements.js";
 import { BOSS_BY_LEVEL } from "./data-bosses.js";
+import { REGION_INTRO, BOSS_OBJECTIVE, BOSS_INTRO_VB, BOSS_VICTORY_VB, NPC_SIGNS } from "./data-story.js";
+import { playTitleCard, playCinematic } from "./cinematics.js";
 import { loadNamespace, saveNamespace } from "./storage.js";
 import { makeTextures, makePlatformTextureThemed } from "./textures.js";
 import { initBackground, applyBackground, drawSun, drawStars, drawCloud,
@@ -69,6 +71,15 @@ window.addEventListener("DOMContentLoaded", () => {
     _vbTimer=setTimeout(()=>{el.classList.remove("vb-show");_vbTimer=null;},duration);
   }
   function vbSayRandom(arr,type,duration){vbSay(arr[Math.floor(Math.random()*arr.length)],type,duration);}
+
+  // Diálogo de boss (entrada/derrota) — usa a caixa de diálogo de cinematics.js
+  // (retrato + nome + texto, avança ao toque) SEM as barras pretas, para não
+  // tapar a arena. Antes disto usava o balão vbSay (canto inferior direito,
+  // pensado para dicas rápidas) — ficava pequeno, avançava sozinho por tempo
+  // e longe da ação; agora fica centrado, legível, e o jogador controla o ritmo.
+  function playBossDialogue(slides, onComplete) {
+    playCinematic(slides, onComplete, false);
+  }
 
   // ===== Guardar =====
   // "settings" guarda apenas preferências (som, alto contraste) — nunca
@@ -152,6 +163,11 @@ window.addEventListener("DOMContentLoaded", () => {
 
   let pausedByTeacher = false;
   let _overlayPaused  = false; // true quando um overlay de consulta (mapa, conquistas, etc.) está aberto
+  // true enquanto o Mapa/Conquistas está aberto por cima do ecrã de vitória (winOverlay
+  // fica escondido nesse intervalo — ver botões "🗺️ Mapa"/"🏆 Conquistas" do winOverlay
+  // e closeOverlay()). Sem isto, o overlay novo abria por trás do ecrã de vitória (mesmo
+  // z-index, mas o winOverlay vem depois no HTML) e ficava invisível/impossível de usar.
+  let _winOverlaySubOpen = false;
 
   function showHistory(levelIndex, onDone) {
     // HISTORY[] está alinhado com os 20 níveis "de direitos" (0-19), não com a
@@ -160,8 +176,12 @@ window.addEventListener("DOMContentLoaded", () => {
     const Lh = LEVELS[levelIndex];
     const histIdx = (Lh && Lh.artIdx != null) ? Lh.artIdx : levelIndex;
     const entry = HISTORY[histIdx] || null;
-    if (!entry) { awaitingQuiz=false; onDone?.(); return; }
+    if (!entry) { awaitingQuiz=false; if (sceneRef) revealPlayerEntrance(sceneRef); onDone?.(); return; }
     awaitingStory = true;
+    // Cancelar qualquer fala pendente do VanBerto's (ex: setTimeout do nível anterior)
+    // para o balão não aparecer "pendurado" por cima do cartão "Sabias que...?".
+    if (_vbTimer) { clearTimeout(_vbTimer); _vbTimer = null; }
+    document.getElementById("vbSpeech")?.classList.remove("vb-show");
     historyText.innerHTML = `<strong class="history-title">${entry.title}</strong>\n${entry.text}`;
     historyOverlay.classList.remove("hidden");
     if (sceneRef) sceneRef.physics.pause();
@@ -182,8 +202,10 @@ window.addEventListener("DOMContentLoaded", () => {
       }
       if (sceneRef && !pausedByTeacher
           && startOverlay.classList.contains("hidden")
-          && quizOverlay.classList.contains("hidden"))
+          && quizOverlay.classList.contains("hidden")) {
         sceneRef.physics.resume();
+        revealPlayerEntrance(sceneRef);
+      }
       onDone?.();
     };
   }
@@ -198,11 +220,10 @@ window.addEventListener("DOMContentLoaded", () => {
 
   // ===== Níveis (10) =====
 
-  // =====================================================
-  // ===== MAPA DA AVENTURA — Fase 1 =====
-  // Agrupa os 20 níveis existentes em 7 regiões temáticas.
-  // NÃO altera LEVELS nem a ordem de jogo — é apenas uma "vista"
-  // de progresso construída por cima dos dados já existentes.
+  // ===== MAPA DA AVENTURA — Fase 1 (agora com 4 mundos, cada um com o seu boss) =====
+  // Agrupa os 20 níveis existentes em 4 mundos temáticos, em blocos contíguos.
+  // Cada mundo só desbloqueia depois do anterior estar 100% concluído — ver
+  // regionStatus()/isLastLevelOfRegion() mais abaixo.
   // =====================================================
 
   let mapProgress = { highestLevelReached: 0, levelsCompleted: [] };
@@ -221,6 +242,30 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!mapProgress.levelsCompleted.includes(idx)) mapProgress.levelsCompleted.push(idx);
     if (idx + 1 > mapProgress.highestLevelReached) mapProgress.highestLevelReached = idx + 1;
     saveMapProgress();
+  }
+
+  // Devolve a região (de MAP_REGIONS) a que um nível pertence, ou null se nenhuma
+  // (ex.: níveis "soltos" ainda não atribuídos a nenhuma região).
+  function regionForLevel(idx) {
+    return MAP_REGIONS.find(r => r.levels.includes(idx)) || null;
+  }
+
+  // O jogo só avança automaticamente DENTRO do mesmo mundo. Ao terminar o
+  // último nível de um mundo (com ou sem boss), o jogador volta sempre ao
+  // mapa — só entra no mundo seguinte por escolha própria.
+  function isLastLevelOfRegion(idx) {
+    const r = regionForLevel(idx);
+    return !!(r && r.levels.length && r.levels[r.levels.length - 1] === idx);
+  }
+  function celebrateWorldComplete(region, onDone) {
+    if (!region) { onDone?.(); return; }
+    ensureAudio(); SFX.win();
+    playTitleCard({
+      icon: region.icon,
+      name: `${region.name} — Completo! 🎉`,
+      sub: region.sub,
+      lines: ["Mais um mundo protegido! Escolhe no mapa para onde vamos a seguir."]
+    }, onDone);
   }
 
   function regionStatus(region) {
@@ -289,17 +334,46 @@ window.addEventListener("DOMContentLoaded", () => {
     if (starsEl) starsEl.textContent = String(score || 0);
   }
 
+  // Mostra o cartão de entrada de região (ícone + nome + 2 falas do VanBerto's)
+  // antes da transição normal de nível — dá ao mapa um verdadeiro sentido de "mundo".
+  function playRegionTitleCard(region, onComplete) {
+    if (!region || !REGION_INTRO[region.id]) { onComplete?.(); return; }
+    const intro = REGION_INTRO[region.id];
+    playTitleCard({ icon: region.icon, name: region.name, sub: region.sub, lines: [intro.vanberto, intro.arrival] }, onComplete);
+  }
+
+  // Envolve playLevelTransition: se o próximo nível pertence a uma região diferente
+  // da atual, mostra primeiro o cartão de título dessa região.
+  function enterLevelWithStory(scene, nextIdx, onMidpoint, onComplete) {
+    const prevRegion = regionForLevel(currentLevel);
+    const newRegion = regionForLevel(nextIdx);
+    const crossingRegion = newRegion && (!prevRegion || prevRegion.id !== newRegion.id) && newRegion.levels[0] === nextIdx;
+    if (crossingRegion) {
+      playRegionTitleCard(newRegion, () => playLevelTransition(scene, nextIdx, onMidpoint, onComplete));
+    } else {
+      playLevelTransition(scene, nextIdx, onMidpoint, onComplete);
+    }
+  }
+
   // Arranca (ou continua) o jogo Phaser diretamente num nível escolhido no mapa
   function startLevelFromMap(idx) {
     document.getElementById("mapOverlay")?.classList.add("hidden");
     startOverlay.classList.add("hidden");
+    // Sem isto, _overlayPaused ficava preso a "true" (só closeOverlay() o repõe),
+    // e o update() do jogo trava a velocidade do robot a 0 para sempre a partir
+    // daqui — era por isso que o robot deixava de se mexer ao entrar num nível
+    // escolhido no mapa (ex.: nível 6, logo a seguir a completar o Mundo 1).
+    _overlayPaused = false;
     document.body.classList.add("game-started");
     const begin = () => {
       currentLevel = idx;
-      playLevelTransition(sceneRef, idx,
+      const startTransition = () => playLevelTransition(sceneRef, idx,
         () => { loadLevel(sceneRef, idx); saveGame(); },
         () => { showHistory(idx, () => { if (!pausedByTeacher) sceneRef.physics.resume(); }); }
       );
+      // Vindo do mapa, entrar numa região mostra sempre o seu cartão de título —
+      // é literalmente o jogador a escolher "entrar" naquele mundo.
+      playRegionTitleCard(regionForLevel(idx), startTransition);
     };
     if (!window.__dc_game) {
       initPhaser();
@@ -546,10 +620,19 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   function updateArtOrbs(){
     if(!_artOrbsEl)return;_artOrbsEl.innerHTML="";
-    ARTEFACTS.forEach((art,i)=>{
+    // Percorrer LEVELS (ordem física, Nível 1→20) em vez de ARTEFACTS (ordem
+    // fixa por artIdx) — desde a reorganização em 4 mundos, essas duas ordens
+    // já não coincidem para vários níveis (ex: "Nível 4 — Participação" tem
+    // artIdx:7). Sem isto, o orbe de um nível aparecia na posição do seu
+    // artIdx antigo em vez da posição do nível a que agora corresponde.
+    LEVELS.forEach((L)=>{
+      const i=L.artIdx; if(i==null) return;
+      const art=ARTEFACTS[i]; if(!art) return;
       const got=!!collectedArtefacts[i],orb=document.createElement("div");orb.title=art.name;
       if(got){
-        const themeIdx=LEVELS[i]?.theme??0,theme=THEMES[themeIdx]??THEMES[0];
+        // THEMES[i] (não L.theme) — theme e artIdx são sempre o mesmo valor
+        // em data-levels.js, por isso THEMES[i] dá sempre a cor certa.
+        const theme=THEMES[i]??THEMES[0];
         const skyCol="#"+theme.skyBot.toString(16).padStart(6,"0");
         const grassCol="#"+theme.grassTop.toString(16).padStart(6,"0");
         orb.style.cssText="width:18px;height:18px;border-radius:50%;background:"+skyCol+";box-shadow:0 0 5px "+grassCol+"99,0 0 2px rgba(255,255,255,0.5) inset;border:1.5px solid "+grassCol+";display:flex;align-items:center;justify-content:center;font-size:10px;line-height:1;";
@@ -673,7 +756,16 @@ window.addEventListener("DOMContentLoaded", () => {
   let balloons=[], critters=[], enemyTimers=[];
   let bossTimers=[];
   let movingPlatforms=[], trampolines=[], secretDoors=[], hazards=[];
+  let currentSign = null; // { x,y,obj,badge,triggered,text } — letreiro/NPC do nível atual
   let player, platforms, itemsGroup, malwareGroup, door, doorOverlap=null;
+  // Fase "entrada visível só quando o jogo arranca": loadLevel() já posiciona
+  // e alinha o VanBerto's ao chão, mas mantém-no invisível (alpha 0). A
+  // animação de "pop" (fade-in + estica-encolhe) só corre quando o "Sabias
+  // que...?" fecha e o jogo arranca de verdade — ver revealPlayerEntrance(),
+  // chamada a partir de showHistory(). Isto evita qualquer desalinhamento
+  // visível ENQUANTO a física está pausada (nesse período nada corrige a
+  // posição automaticamente, ao contrário do que acontece já em jogo).
+  let _pendingEntranceReveal = false;
   let cursors, keySpace;
   let hudText, scoreText, heartsGfx, tipText, itemCountText;
   let progressBg, progressFill, powerIndicator, playerNameHUD;
@@ -682,6 +774,7 @@ window.addEventListener("DOMContentLoaded", () => {
   let score=0, lives=3, livesLostThisLevel=0;
   const MAX_LIVES=5;
   let itemsCollected=0, itemsTotal=0;
+  let extraShieldCounted=false; // garante que o escudo extra (spawnShields) só entra no total UMA vez por nível
   let collectedItemIndices=new Set(); // índices dos itens já apanhados neste nível
   let _hudDirty=true; // flag: só redesenha HUD quando algo mudou
   let touch={left:false,right:false,jump:false};
@@ -803,6 +896,17 @@ window.addEventListener("DOMContentLoaded", () => {
     // Lerp 1.0 = snap instantâneo; loadLevel repõe 0.08 após posicionar
     this.cameras.main.startFollow(player, true, 1.0, 1.0);
     this.cameras.main.setDeadzone(140, 90);
+
+    // Pausar a física e escoder o VanBerto's já aqui, logo após a criação —
+    // sem isto, entre este ponto e a chamada a loadLevel() (que só acontece
+    // ~350ms depois, no midpoint do ecrã de transição) a gravidade já estava
+    // a puxar o robô para baixo sem nenhuma plataforma criada ainda, e via-se
+    // essa queda por trás do overlay de transição enquanto ele ainda estava
+    // semitransparente (fade de 0→1 em 300ms). loadLevel() já pausa a física
+    // de novo (idempotente) e showHistory() é quem sempre a resume — este
+    // pause() extra só cobre a janela entre create() e o primeiro loadLevel().
+    player.setAlpha(0);
+    this.physics.pause();
 
     createTouchInput(this);
     loadGame();
@@ -1028,8 +1132,8 @@ window.addEventListener("DOMContentLoaded", () => {
       if (el("pauseProgress")) el("pauseProgress").textContent = `${lvl} / ${total}`;
       // Dica contextual: priorizar dicas dos níveis especiais
       let tipIdx;
-      if (currentLevel === 4)  tipIdx = 8;  // nível trampolins (Direito ao Brincar)
-      else if (currentLevel === 19) tipIdx = 10; // nível esteira (Direito à Inclusão)
+      if (currentLevel === 6)  tipIdx = 8;  // nível trampolins (Direito ao Brincar) — atualizado depois de mover este nível para o Reino da Educação
+      else if (currentLevel === 17) tipIdx = 10; // nível esteira (Direito à Inclusão) — corrigido: estava a apontar para o índice 19 (Direitos Digitais), que não tem esta mecânica
       else { _pauseTipIdx = (_pauseTipIdx + 1) % 8; tipIdx = _pauseTipIdx; }
       if (el("pauseTip")) el("pauseTip").innerHTML = PAUSE_TIPS[tipIdx];
       overlay.classList.remove("hidden");
@@ -1111,6 +1215,7 @@ window.addEventListener("DOMContentLoaded", () => {
       updateTrampolines(sceneRef);
       updateSecrets(sceneRef);
       updateHazards(sceneRef);
+      updateSigns();
       if (inBossFight) updateBossFight(sceneRef);
     }
     updateMovingPlatforms(sceneRef);
@@ -1354,9 +1459,12 @@ window.addEventListener("DOMContentLoaded", () => {
           saveGame();
           // Respawnar lá em baixo após 4-7 segundos
           const worldW=LEVELS[currentLevel]?.worldW||2600;
-          const _balloonLevel=currentLevel;
+          // _critterSession (não currentLevel!) — currentLevel não muda ao entrar
+          // num boss, por isso comparar só com currentLevel deixava passar respawns
+          // "fantasma" de balões apanhados mesmo antes do boss começar.
+          const _balloonSession=_critterSession;
           sceneRef.time.delayedCall(4000+Math.random()*3000,()=>{
-            if(_balloonLevel!==currentLevel) return; // nível mudou — ignorar
+            if(_balloonSession!==_critterSession) return; // nível/boss mudou — ignorar
             if(!b.collected) return;
             b.collected=false;
             b.x=80+Math.random()*(worldW-160); b.y=560;
@@ -1370,6 +1478,7 @@ window.addEventListener("DOMContentLoaded", () => {
     // Animar borboletas e abelhas apanháveis
     malwareGroup.getChildren().forEach(m=>{
       if (!m.active || !m.body) return;
+      const isBoss = !!m.getData("isBoss"); // bosses não devem girar como os vilões pequenos
       const pat = m.getData("pattern") || "patrol";
       const spd = m.getData("speed") || 120;
       const dir = m.getData("dir") || 1;  // direcao guardada
@@ -1380,7 +1489,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (m.x <= minL || m.body.blocked.left)  { m.setVelocityX(spd);  m.setData("dir", 1); }
         if (m.x >= minR || m.body.blocked.right) { m.setVelocityX(-spd); m.setData("dir", -1); }
         if (Math.abs(m.body.velocity.x) < 8) { m.setVelocityX(spd * dir); }
-        m.rotation += 0.012;
+        if (!isBoss) m.rotation += 0.012;
       } else {
         if (m.body.blocked.left)  { m.setVelocityX(spd);  m.setData("dir", 1); }
         if (m.body.blocked.right) { m.setVelocityX(-spd); m.setData("dir", -1); }
@@ -1409,7 +1518,7 @@ window.addEventListener("DOMContentLoaded", () => {
         }
         // Watchdog robusto: se parou, usar direção guardada
         if (Math.abs(m.body.velocity.x) < 8) { m.setVelocityX(spd * (m.getData("dir") || 1)); }
-        m.rotation += pat === "jumper" ? 0.038 : 0.022;
+        if (!isBoss) m.rotation += pat === "jumper" ? 0.038 : 0.022;
       }
       if (m.body.velocity.x < -2) m.setFlipX(true);
       else if (m.body.velocity.x > 2) m.setFlipX(false);
@@ -1578,6 +1687,14 @@ window.addEventListener("DOMContentLoaded", () => {
     scene.tweens.add({ targets: obj, y: sy - 8, duration: 940, yoyo: true, repeat: -1, ease: "Sine.easeInOut" });
     obj.setData("kind", "medalha");
     obj.setData("itemIdx", -1); // -1 = escudo extra, não entra no collectedItemIndices
+    // Este escudo não está em L.items, por isso não entrava na contagem de
+    // "⭐ Itens: X/Y" — o HUD dizia p.ex. "4" quando na verdade havia 5 para
+    // apanhar. Ao criá-lo aqui, o total é corrigido (uma única vez por nível).
+    if (!extraShieldCounted) {
+      extraShieldCounted = true;
+      itemsTotal += 1;
+      if (itemCountText) itemCountText.setText(`⭐ Itens: ${itemsCollected}/${itemsTotal}`);
+    }
   }
   // ===== PLATAFORMAS MÓVEIS =====
   function spawnMovingPlatforms(scene, L) {
@@ -2007,6 +2124,15 @@ window.addEventListener("DOMContentLoaded", () => {
       it.setData("itemIdx", -99);
       it.setData("secretPoints", s.points);
       s.item = it;
+      // Este item bónus (recompensa por encontrar um segredo) não está em
+      // L.items, por isso não entrava na contagem "⭐ Itens: X/Y" — mas ao
+      // ser apanhado incrementa itemsCollected na mesma (ver onCollectItem),
+      // fazendo o total mostrado ficar errado. Corrigido aqui, com a mesma
+      // regra do apanhar (heart não conta).
+      if (s.kind !== "heart") {
+        itemsTotal += 1;
+        if (itemCountText) itemCountText.setText(`⭐ Itens: ${itemsCollected}/${itemsTotal}`);
+      }
       // Item aparece com pop de escala
       it.setScale(0.1);
       scene.tweens.add({ targets:it, scaleX:1, scaleY:1, duration:300, ease:"Back.easeOut" });
@@ -2043,6 +2169,87 @@ window.addEventListener("DOMContentLoaded", () => {
     secretDoors = [];
   }
 
+  // ===== Letreiros/NPCs — Fase "Mundo Vivo" =====
+  // Um pequeno elemento por nível normal (não em arenas de boss). O jogador
+  // só precisa de caminhar perto para o "ler" — sem menu, sem pausa forçada.
+  function clearSign() {
+    if (currentSign) {
+      try{ currentSign.obj?.destroy(); }catch{}
+      try{ currentSign.badge?.destroy(); }catch{}
+    }
+    currentSign = null;
+  }
+  // Cria o letreiro (emoji + badge "!") numa posição dada — partilhado entre
+  // os letreiros normais dos níveis (NPC_SIGNS) e o letreiro do objetivo do boss.
+  function _createSignAt(scene, x, y, emoji, text) {
+    // padding evita que o emoji (glifo largo/duplo) seja cortado pela caixa
+    // de render que o Phaser calcula automaticamente para o texto.
+    const obj = scene.add.text(x, y, emoji, {
+      fontSize:"30px", padding:{ x:10, y:10 }
+    }).setOrigin(0.5).setDepth(2);
+    scene.tweens.add({ targets:obj, y:y-8, duration:1100, yoyo:true, repeat:-1, ease:"Sine.easeInOut" });
+    const badge = scene.add.text(x+16, y-22, "!", {
+      fontSize:"15px", fontStyle:"900", color:"#ffe060", stroke:"#200040", strokeThickness:4,
+      padding:{ x:6, y:6 }
+    }).setOrigin(0.5).setDepth(3);
+    scene.tweens.add({ targets:badge, scaleX:{from:0.8,to:1.15}, scaleY:{from:0.8,to:1.15}, duration:520, yoyo:true, repeat:-1, ease:"Sine.easeInOut" });
+    return { x, y, obj, badge, wasNear:false, activeLbl:null, text };
+  }
+  function spawnLevelSign(scene, L, idx) {
+    clearSign();
+    const entry = NPC_SIGNS[L.artIdx != null ? L.artIdx : idx];
+    if (!entry) return;
+    // L.signX/L.signY permitem afinar a posição do letreiro num nível específico
+    // (por defeito fica a spawn.x+240, mas nalguns níveis isso cai debaixo de
+    // uma plataforma elevada — ver Nível 3 em data-levels.js).
+    let x = (typeof L.signX === "number") ? L.signX : L.spawn.x + 240;
+    const y = (typeof L.signY === "number") ? L.signY : 486;
+    // Afastar o letreiro das bordas do nível — perto do início/fim, a câmara
+    // fica "encostada" ao limite do mundo e o balão de texto (até 220px de
+    // largura) pode acabar parcialmente fora da área visível.
+    const SIGN_MARGIN = 160;
+    x = Phaser.Math.Clamp(x, SIGN_MARGIN, L.worldW - SIGN_MARGIN);
+    currentSign = _createSignAt(scene, x, y, entry.emoji, entry.text);
+  }
+  // Letreiro do objetivo do boss — mesma UX dos letreiros normais (aproxima-te
+  // para "ler"), em vez de depender só do diálogo inicial, que passa depressa.
+  function spawnBossSign(scene, x, y, emoji, text) {
+    clearSign();
+    currentSign = _createSignAt(scene, x, y, emoji, text);
+  }
+  function updateSigns() {
+    if (!currentSign || !player) return;
+    const dx = Math.abs(player.x - currentSign.x), dy = Math.abs(player.y - currentSign.y);
+    const near = dx <= 130 && dy <= 170;
+    // Volta a mostrar a informação sempre que o jogador ENTRA na zona do
+    // letreiro (não só na primeira vez) — dispara na transição longe→perto,
+    // por isso não repete a cada frame enquanto o jogador está parado ali.
+    if (near && !currentSign.wasNear) {
+      currentSign.wasNear = true;
+      showSignMessage(currentSign);
+    } else if (!near) {
+      currentSign.wasNear = false;
+    }
+  }
+  function showSignMessage(sign) {
+    // Se já houver uma mensagem deste letreiro a meio (ex.: o jogador saiu e
+    // voltou a entrar muito depressa), substitui-a em vez de empilhar as duas.
+    if (sign.activeLbl) { try { sign.activeLbl.destroy(); } catch {} sign.activeLbl = null; }
+    // Texto aparece junto ao próprio letreiro (não no balão do VanBerto's) — só
+    // um sítio a mostrar a informação, em vez de duplicar em dois locais.
+    const lbl = sceneRef.add.text(sign.x, sign.y-56, sign.text, {
+      fontSize:"13px", fontStyle:"800", color:"#baffef", stroke:"#062a28", strokeThickness:4,
+      align:"center", wordWrap:{width:200, useAdvancedWrap:true},
+      padding:{ x:10, y:8 }
+    }).setOrigin(0.5).setDepth(200).setAlpha(0).setScale(0.7);
+    sign.activeLbl = lbl;
+    sceneRef.tweens.add({ targets:lbl, alpha:1, scaleX:1, scaleY:1, y:sign.y-70, duration:260, ease:"Back.easeOut" });
+    sceneRef.time.delayedCall(4200, () => {
+      if (!lbl.active) return;
+      sceneRef.tweens.add({ targets:lbl, alpha:0, duration:300, onComplete:()=>{ try{lbl.destroy();}catch{} if(sign.activeLbl===lbl) sign.activeLbl=null; } });
+    });
+  }
+
   function difficultyFactor(idx) {
     let f = 1 + idx * 0.02;
     if (idx >= 8)  f += (idx - 8)  * 0.015;
@@ -2065,6 +2272,7 @@ window.addEventListener("DOMContentLoaded", () => {
     platforms.clear(true,true);itemsGroup.clear(true,true);
     malwareGroup.clear(true,true);
     if(door){door.destroy();door=null;}
+    spawnLevelSign(scene, L, idx);
 
     // Recriar HUD de orbes (profundidade sobrevive ao clear das plataformas)
     createArtOrbs(scene);
@@ -2080,7 +2288,7 @@ window.addEventListener("DOMContentLoaded", () => {
     // Garantir que halo e sombra estão visíveis no início do nível
     if(powerHaloGfx) powerHaloGfx.setVisible(true);
     if(shadowGfx)    shadowGfx.setVisible(true);
-    itemsCollected=0; itemsTotal=L.items.filter(it=>it.kind!=="heart").length;
+    itemsCollected=0; itemsTotal=L.items.filter(it=>it.kind!=="heart").length; extraShieldCounted=false;
     collectedItemIndices=new Set();
     _hudDirty=true; updateHUD(L); applyBackground(scene,L.theme%THEMES.length,L.worldW,L.hazards||[]);
 
@@ -2179,46 +2387,37 @@ window.addEventListener("DOMContentLoaded", () => {
     clearHazards();         spawnHazards(scene,L);
 
     player.setAlpha(0); player.setAngle(0); player.setFlipX(false); player.setOrigin(0.5,0.5); player.setDepth(3);
-    // PNG mode: preservar displaySize; Canvas mode: usar setScale
+    // Importante: manter o tamanho NORMAL aqui (não o "achatado" do pop de
+    // entrada) — snapPlayerToGround(), chamado mais abaixo, precisa de medir
+    // o corpo físico ao tamanho real. A animação de "pop" (encolhida→normal)
+    // só é aplicada mais tarde por revealPlayerEntrance(), quando o jogo
+    // realmente arranca — nunca aqui, enquanto a física ainda está pausada
+    // e nada corrigiria um eventual desalinhamento entretanto.
     if(player.getData("usingPng")){
-      player.setDisplaySize(72 * 0.6, 72 * 1.3); // começa pequeno e achatado (pop de entrada)
+      player.setDisplaySize(72, 72);
     } else {
-      player.setScale(0.6);
+      player.setScale(1);
     }
     player.setPosition(L.spawn.x, L.spawn.y); player.setVelocity(0, 0);
     if (player.body) player.body.reset(L.spawn.x, L.spawn.y); // forçar corpo físico para o spawn imediatamente
-    // Snap instantâneo da câmara para o spawn, depois repor lerp suave para o jogo
+    // Snap instantâneo da câmara para o spawn, depois repor lerp suave para o jogo.
+    // Importante: centrar em L.spawn.y (posição real do VanBerto's), não num Y fixo —
+    // um valor fixo (ex: 270) não corresponde ao chão do nível, o que fazia o
+    // VanBerto's aparecer "afundado" perto do fundo do ecrã ao arrancar o nível
+    // (visível sobretudo no ecrã "Sabias que...?", que aparece antes de a câmara
+    // ter tempo de se corrigir sozinha a seguir o jogador).
     scene.cameras.main.startFollow(player, true, 1.0, 1.0);
-    scene.cameras.main.centerOn(L.spawn.x, 270);
+    scene.cameras.main.centerOn(L.spawn.x, L.spawn.y);
     scene.time.delayedCall(50, () => scene.cameras.main.startFollow(player, true, 0.08, 0.08));
     touch.left=touch.right=touch.jump=false;
-    // Robot aparece com fade-in e pequeno "pop" no início do nível seguinte
-    scene.time.delayedCall(80,()=>{
-      snapPlayerToGround();
-      if(player.getData("usingPng")){
-        scene.tweens.add({
-          targets: player,
-          alpha: { from: 0, to: 1 },
-          displayWidth:  { from: 72*0.6, to: 72 },
-          displayHeight: { from: 72*1.3, to: 72 },
-          duration: 320, ease: "Back.easeOut",
-          onComplete: () => {
-            if (sceneRef && !sceneRef.physics.world.isPaused) player.setVelocityY(-160);
-          }
-        });
-      } else {
-        scene.tweens.add({
-          targets: player,
-          alpha: { from: 0, to: 1 },
-          scaleX: { from: 0.6, to: 1 },
-          scaleY: { from: 1.3, to: 1 },
-          duration: 320, ease: "Back.easeOut",
-          onComplete: () => {
-            if (sceneRef && !sceneRef.physics.world.isPaused) player.setVelocityY(-160);
-          }
-        });
-      }
-    });
+    // Alinhar já o VanBerto's ao chão (mesmo cálculo que antes corria 80ms
+    // depois) — mas sem o revelar. Enquanto o cartão de transição/"Sabias
+    // que...?" estiver a decorrer, a física continua pausada, por isso
+    // nada vai desalinhar isto entretanto. A animação de entrada (fade-in +
+    // "pop") só corre em revealPlayerEntrance(), chamada quando o jogo
+    // realmente arranca (ver showHistory).
+    snapPlayerToGround();
+    _pendingEntranceReveal = true;
 
     const TIPS = [
       "🌟 Apanha estrelas e chega ao Portal ✨!",
@@ -2427,9 +2626,63 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Anima a entrada do VanBerto's (fade-in + "pop" estica-encolhe) — chamada
+  // só quando o jogo realmente arranca (ver showHistory), nunca enquanto o
+  // cartão de transição ou o "Sabias que...?" ainda estão visíveis. Os pés
+  // ficam sempre presos ao chão durante a animação (ver pinFeet), mesmo que
+  // esta corra já com a física em andamento.
+  function revealPlayerEntrance(scene) {
+    if (!_pendingEntranceReveal) return;
+    _pendingEntranceReveal = false;
+    if (!player) return;
+    const groundY = player.y;
+    const finalH  = player.displayHeight;
+    const pinFeet = () => { player.y = groundY - (player.displayHeight - finalH) / 2; };
+    const onComplete = () => {
+      pinFeet();
+      if (sceneRef && !sceneRef.physics.world.isPaused) player.setVelocityY(-160);
+    };
+    if (player.getData("usingPng")) {
+      scene.tweens.add({
+        targets: player,
+        alpha: { from: 0, to: 1 },
+        displayWidth:  { from: 72*0.6, to: 72 },
+        displayHeight: { from: 72*1.3, to: 72 },
+        duration: 320, ease: "Back.easeOut",
+        onUpdate: pinFeet,
+        onComplete
+      });
+    } else {
+      scene.tweens.add({
+        targets: player,
+        alpha: { from: 0, to: 1 },
+        scaleX: { from: 0.6, to: 1 },
+        scaleY: { from: 1.3, to: 1 },
+        duration: 320, ease: "Back.easeOut",
+        onUpdate: pinFeet,
+        onComplete
+      });
+    }
+  }
+
   function snapPlayerToGround(){
     if(!player?.body||!platforms) return;
-    player.body.updateFromGameObject();
+    // Nota: NÃO usar updateFromGameObject() aqui — esta função corre 80ms
+    // depois do início do nível, ENQUANTO o "pop" de entrada ainda está a
+    // meio (o VanBerto's começa achatado/pequeno e só depois anima até ao
+    // tamanho normal). updateFromGameObject() copiava esse tamanho
+    // temporário e distorcido para o corpo físico, o que desalinhava o
+    // cálculo do chão e fazia o VanBerto's aparecer meio enterrado no
+    // passeio/relva assim que o nível arrancava. Repor sempre o hitbox
+    // definido em create() garante que o alinhamento ao chão usa o
+    // tamanho real do personagem, independentemente da animação em curso.
+    if(player.getData("usingPng")){
+      player.body.setSize(44,52);
+      player.body.setOffset((72-44)/2,(72-52)/2+4);
+    } else {
+      player.body.setSize(44,48);
+      player.body.setOffset(26,46);
+    }
     const pb=player.body; let best=null,bestTop=Infinity;
     platforms.getChildren().forEach(p=>{
       if(!p.body) return;
@@ -2753,7 +3006,29 @@ window.addEventListener("DOMContentLoaded", () => {
   let inBossFight = false;
   let bossState = null; // { def, sprite, hp, phase, collected, onComplete, hitCooldownUntil }
   let bossOverlay = null; // rectangle usado pelo Guardião das Sombras
+  let bossLockIcon = null; // 🔒/⭐ flutuante por cima do boss — lembrete visual permanente,
+                           // sem depender de o jogador ler o texto do objetivo
+  let bossRageIcon = null; // 😠/😡 flutuante por cima do boss — mostra a fase de raiva atual
   let controlsInvertedUntil = 0; // usado pelo "livro mau" do Monstro da Ignorância
+
+  // Cartão que desliza rapidamente do topo do ecrã e desaparece sozinho —
+  // usado na chegada do boss ("⚠️ NOME DO BOSS") e na vitória ("✅ VITÓRIA!").
+  // Não bloqueia nada (não precisa de toque) — é só um flourish visual rápido.
+  function showBossBanner(scene, text, color = "#ffffff") {
+    const label = scene.add.text(800, -40, text, {
+      fontSize: "30px", fontStyle: "900", color, stroke: "#1a0025", strokeThickness: 7
+    }).setOrigin(0.5).setDepth(50).setScrollFactor(0).setAlpha(0);
+    scene.tweens.add({
+      targets: label, y: 54, alpha: 1, duration: 380, ease: "Back.easeOut",
+      onComplete: () => {
+        scene.time.delayedCall(1400, () => {
+          if (!label.active) return;
+          scene.tweens.add({ targets: label, y: -40, alpha: 0, duration: 320, ease: "Sine.easeIn",
+            onComplete: () => { try{label.destroy();}catch{} } });
+        });
+      }
+    });
+  }
 
   function startBossFight(scene, levelJustCompleted, onComplete) {
     const def = BOSS_BY_LEVEL[levelJustCompleted];
@@ -2761,7 +3036,13 @@ window.addEventListener("DOMContentLoaded", () => {
 
     inBossFight = true;
     controlsInvertedUntil = 0;
-    bossState = { def, hp: def.hp, phase: "platform", collected: 0, onComplete, hitCooldownUntil: 0 };
+    // Se houver uma barra de vida de uma tentativa anterior (ex.: repetir o
+    // combate depois de perder todas as vidas), destruir ANTES de substituir
+    // bossState — senão a referência perde-se e a barra antiga fica órfã no ecrã.
+    destroyBossHpBar();
+    // Começa em "intro": todos os timers/movimentos do boss (que verificam
+    // phase!=="platform") ficam inertes enquanto decorre a cinemática de entrada.
+    bossState = { def, hp: def.hp, phase: "intro", collected: 0, onComplete, hitCooldownUntil: 0, rageLevel: 0, speedMult: 1 };
 
     // Limpar o palco tal como loadLevel já faz — arena dedicada, isolada do nível anterior
     enemyTimers.forEach(t=>{try{t.remove(false);}catch{}}); enemyTimers=[];
@@ -2771,10 +3052,23 @@ window.addEventListener("DOMContentLoaded", () => {
     clearTrampolines(); // sem isto, um trampolim do nível anterior ficava "pendurado" na arena do boss
     // Decorações do nível anterior (balões, borboletas/abelhas, flores nas plataformas) —
     // sem isto ficavam por destruir e continuavam visíveis/a voar durante o boss.
+    // _critterSession++ ANTES de limpar os arrays: sem isto, um balão/abelha/borboleta
+    // apanhado pouco antes do boss começar reaparecia sozinho (o seu delayedCall de
+    // respawn ainda estava pendente) já sem estar no array ativo — ficava então uma
+    // imagem "fantasma" para sempre parada e impossível de apanhar, porque updateCritters()
+    // e o loop dos balões só percorrem o array atual, e o próprio loadLevel seguinte também
+    // só destrói o que está nesse array atual. Era esta a causa de abelhas/borboletas/balões
+    // "parados" que apareciam ocasionalmente depois de um combate de boss.
+    _critterSession++;
     balloons.forEach(b=>{ if(b.sprite) b.sprite.destroy(); if(b.gfx) b.gfx.destroy(); }); balloons=[];
     critters.forEach(c=>{ if(c.sprite&&c.sprite.active) c.sprite.destroy(); }); critters=[];
     clearPlatformDecor();
+    clearSign();
     if(bossOverlay){ try{bossOverlay.destroy();}catch{} bossOverlay=null; }
+    if(bossLockIcon){ try{bossLockIcon.destroy();}catch{} bossLockIcon=null; }
+    if(bossRageIcon){ try{bossRageIcon.destroy();}catch{} bossRageIcon=null; }
+    clearToxicZones();
+    clearMiniViruses();
     if(door){ door.destroy(); door=null; }
 
     const worldW = 1600;
@@ -2800,9 +3094,38 @@ window.addEventListener("DOMContentLoaded", () => {
     scene.cameras.main.startFollow(player,true,0.08,0.08);
 
     spawnBossSprite(scene, def, worldW-200);
-    spawnBossStarItem(scene);
-    const starTimer = scene.time.addEvent({ delay: 1000, loop: true, callback: () => spawnBossStarItem(scene) });
-    bossTimers.push(starTimer);
+    createBossHpBar(scene, def);
+    if (def.specialAttack) {
+      // Bosses com ataque especial próprio (ex.: Monstro da Ignorância) não usam
+      // a lógica genérica de "apanha a estrela para atropelar o boss" — em vez
+      // disso recolhem itens temáticos que carregam um ataque nomeado.
+      bossState.chargeCollected = 0;
+      spawnChargeItem(scene);
+      const chargeTimer = scene.time.addEvent({ delay: 950, loop: true, callback: () => spawnChargeItem(scene) });
+      bossTimers.push(chargeTimer);
+    } else {
+      spawnBossStarItem(scene);
+      const starTimer = scene.time.addEvent({ delay: 1000, loop: true, callback: () => spawnBossStarItem(scene) });
+      bossTimers.push(starTimer);
+    }
+    if (def.contaminatedArena) {
+      // Vírus Gigante: a arena fica contaminada — zonas tóxicas fixas no chão
+      // + vírus pequenos a flutuar, ambos independentes do boss principal.
+      spawnToxicZones(scene);
+      spawnMiniViruses(scene, 3);
+      const virusTimer = scene.time.addEvent({ delay: 3000, loop: true, callback: () => maintainMiniViruses(scene, 3) });
+      bossTimers.push(virusTimer);
+    }
+
+    // Entrada com mais impacto — antes o boss só "aparecia" sem drama nenhum.
+    scene.cameras.main.shake(220, 0.012);
+    const arriveBurst = scene.add.particles(0, 0, "spark_item", {
+      x: worldW-200, y: 380, speed:{min:80,max:260}, lifespan:700, quantity:34,
+      scale:{start:1.2,end:0}, gravityY:120, angle:{min:0,max:360},
+      tint:[def.color, 0x000000, 0xffffff]
+    });
+    scene.time.delayedCall(600, () => { try{arriveBurst.destroy();}catch{} });
+    showBossBanner(scene, `⚠️ ${def.name.toUpperCase()} ⚠️`, "#ff9090");
 
     if (def.movingArena) {
       spawnMovingPlatforms(scene, {
@@ -2815,27 +3138,62 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (def.movementType === "blink") {
       const blinkTimer = scene.time.addEvent({ delay: 2600, loop: true, callback: () => doBossBlink(scene) });
-      bossTimers.push(blinkTimer);
+      bossTimers.push(blinkTimer); bossState.blinkTimer = blinkTimer; bossState.blinkBaseDelay = 2600;
     } else if (def.movementType === "teleport") {
       // Véu de sombra suave, ligado à cor do próprio boss (não um bloco opaco fixo)
       bossOverlay = scene.add.rectangle(worldW/2, 257, worldW, 514, def.color, 0.16).setDepth(1);
       scene.tweens.add({ targets: bossOverlay, alpha:{from:0.75,to:1}, duration:1900, yoyo:true, repeat:-1, ease:"Sine.easeInOut" });
       const teleTimer = scene.time.addEvent({ delay: 2400, loop: true, callback: () => doBossTeleport(scene) });
-      bossTimers.push(teleTimer);
+      bossTimers.push(teleTimer); bossState.teleTimer = teleTimer; bossState.teleBaseDelay = 2400;
     }
     if (def.throwsBooks) {
       const bookTimer = scene.time.addEvent({ delay: 1700, loop: true, callback: () => doBossThrowBook(scene) });
-      bossTimers.push(bookTimer);
+      bossTimers.push(bookTimer); bossState.bookTimer = bookTimer; bossState.bookBaseDelay = 1700;
     }
 
     hudText.setText(`${def.emoji} ${def.name}`);
     itemCountText.setText("");
-    tipText.setText("⭐ Precisas de Star Power para atingir o boss! Foge dele até apanhares uma estrela.");
-    vbSay(def.intro, "warn", 4000);
-    ensureAudio(); SFX.door();
+    tipText.setText("🎬 " + def.name + " apareceu!");
+    ensureAudio(); SFX.bossArrive();
 
-    awaitingQuiz = false; awaitingStory = false;
-    scene.physics.resume();
+    // Mantém awaitingQuiz=true (já estava) durante a cinemática — assim update()
+    // não avança o boss/timers/vilões enquanto o diálogo decorre.
+    const objective = BOSS_OBJECTIVE[def.id] || "Foge dele até apanhares uma estrela ⭐ para o atingires!";
+    // A explicação do objetivo já não vai no diálogo (passava depressa demais) —
+    // passa a ser um letreiro, tal como nos níveis normais: o jogador aproxima-se
+    // e "lê-o" ao seu ritmo. Só a apresentação dramática (VanBerto's + boss) fica no diálogo.
+    // 3 falas em vez de 2: o VanBerto's reage ANTES do boss se apresentar, e responde
+    // com um "grito de guerra" DEPOIS — dá a sensação de cena, não de anúncio a passar depressa.
+    const introVB = BOSS_INTRO_VB[def.id] || { reaction: "Sinto algo estranho aqui...", rally: "Vamos enfrentar isto juntos!" };
+    playBossDialogue([
+      { speaker:"vb",   text: introVB.reaction },
+      { speaker:"boss", name: def.name, emoji: def.emoji, text: def.intro },
+      { speaker:"vb",   text: introVB.rally }
+    ], () => {
+      if (!bossState) return; // segurança: nível pode ter sido reiniciado entretanto
+      bossState.phase = "platform";
+      const objEmoji = def.specialAttack ? (def.specialAttack.emoji || "⚡") : "⭐";
+      tipText.setText(objEmoji + " " + objective);
+      awaitingQuiz = false; awaitingStory = false;
+      scene.physics.resume();
+      // Letreiro do objetivo — perto do ponto de partida do jogador na arena,
+      // para ser o primeiro coisa que encontra ao começar a andar.
+      spawnBossSign(scene, 280, 486, objEmoji, objective);
+      if (!def.specialAttack) {
+        // Lembrete visual permanente por cima do boss — 🔒 enquanto não podes
+        // tocar-lhe, ⭐ assim que apanhas o poder da estrela. Substitui/completa
+        // o texto do objetivo, que passa depressa e nem todos leem a tempo.
+        // (Bosses com ataque especial próprio mostram o progresso da carga no
+        // HUD — itemCountText — em vez deste ícone, porque tocar-lhes dói SEMPRE,
+        // não há um estado "desbloqueado" por toque.)
+        if (bossLockIcon) { try{bossLockIcon.destroy();}catch{} }
+        bossLockIcon = scene.add.text(0, 0, "🔒", { fontSize:"24px" }).setOrigin(0.5).setDepth(6);
+        scene.tweens.add({ targets:bossLockIcon, scaleX:{from:0.85,to:1.15}, scaleY:{from:0.85,to:1.15},
+          duration:520, yoyo:true, repeat:-1, ease:"Sine.easeInOut" });
+      } else {
+        itemCountText.setText(`⚡ Carga: 0/${def.specialAttack.chargeCount}`);
+      }
+    });
   }
 
   function spawnBossSprite(scene, def, x) {
@@ -2861,6 +3219,46 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  // Barra de vida do boss — flutua por cima do sprite, cor muda conforme a vida
+  // restante (verde → dourado → vermelho), para dar feedback visual claro do
+  // progresso do combate sem o jogador ter de contar hits.
+  function createBossHpBar(scene, def) {
+    if (!bossState) return;
+    bossState.hpBarW = 100; bossState.hpBarH = 12;
+    if (bossState.hpBarBg) { try{bossState.hpBarBg.destroy();}catch{} }
+    if (bossState.hpBarFill) { try{bossState.hpBarFill.destroy();}catch{} }
+    bossState.hpBarBg = scene.add.graphics().setDepth(6);
+    bossState.hpBarFill = scene.add.graphics().setDepth(7);
+    // Cresce de 0 até cheia em vez de aparecer já cheia — pequeno detalhe que
+    // dá a sensação de "a vida a ser carregada", como em jogos profissionais.
+    bossState.hpGrowFactor = 0;
+    scene.tweens.add({ targets: bossState, hpGrowFactor: 1, duration: 550, ease: "Cubic.easeOut", onUpdate: drawBossHpBar });
+    drawBossHpBar();
+  }
+  function drawBossHpBar() {
+    if (!bossState || !bossState.hpBarBg || !bossState.hpBarFill || !bossState.sprite || !bossState.sprite.active) return;
+    const b = bossState.sprite;
+    const w = bossState.hpBarW, h = bossState.hpBarH;
+    const x = b.x - w/2;
+    const y = b.y - (b.displayHeight/2 || 40) - 42;
+    bossState.hpBarBg.clear();
+    bossState.hpBarBg.fillStyle(0x1a1a2e, 0.85);
+    bossState.hpBarBg.fillRoundedRect(x, y, w, h, 5);
+    bossState.hpBarBg.lineStyle(2, 0xffffff, 0.9);
+    bossState.hpBarBg.strokeRoundedRect(x, y, w, h, 5);
+    bossState.hpBarFill.clear();
+    const growFactor = bossState.hpGrowFactor != null ? bossState.hpGrowFactor : 1;
+    const pct = Math.max(0, bossState.hp / bossState.def.hp) * growFactor;
+    const fillColor = pct > 0.5 ? 0x60e060 : (pct > 0.25 ? 0xffd700 : 0xff5050);
+    bossState.hpBarFill.fillStyle(fillColor, 1);
+    bossState.hpBarFill.fillRoundedRect(x+2, y+2, Math.max(0,(w-4)*pct), h-4, 3);
+  }
+  function destroyBossHpBar() {
+    if (!bossState) return;
+    if (bossState.hpBarBg)   { try{bossState.hpBarBg.destroy();}catch{}   bossState.hpBarBg = null; }
+    if (bossState.hpBarFill) { try{bossState.hpBarFill.destroy();}catch{} bossState.hpBarFill = null; }
+  }
+
   // Mantém sempre uma estrela ⭐ disponível na arena enquanto o boss não foi enfraquecido —
   // usa o fluxo normal de onCollectItem (kind:"estrela", SEM bossCollect) para que o
   // giveStarPower() já existente dispare tal como em qualquer nível normal.
@@ -2869,11 +3267,86 @@ window.addEventListener("DOMContentLoaded", () => {
     const hasStar = itemsGroup.getChildren().some(o => o.active && o.getData("kind")==="estrela" && !o.getData("bossCollect"));
     if (hasStar) return;
     const spots = [280, 1320];
+  // Itens de carga do ataque especial de cada boss (📚 Monstro / ❤️ Vírus...) —
+  // reaproveita texturas já existentes com um tom próprio (definido em
+  // specialAttack.chargeTexture/chargeTint), para se distinguir dos itens da
+  // fase de recolha pós-derrota. Ao contrário da estrela (só 1 de cada vez),
+  // mantemos até 2 em simultâneo — com 5 para apanhar, um só de cada vez
+  // tornaria o ritmo demasiado lento.
+  function spawnChargeItem(scene) {
+    if (!inBossFight || !bossState || bossState.phase !== "platform" || !bossState.def.specialAttack) return;
+    const sa = bossState.def.specialAttack;
+    const already = itemsGroup.getChildren().filter(o => o.active && o.getData("bossCharge")).length;
+    if (already >= 2) return;
+    const spots = [280, 800, 1320];
     const x = spots[Math.floor(Math.random()*spots.length)];
-    const it = itemsGroup.create(x, 340, "item_estrela");
-    it.setDepth(2).setData("kind","estrela").setData("itemIdx",-1);
-    scene.tweens.add({targets:it,y:it.y-8,duration:820,yoyo:true,repeat:-1,ease:"Sine.easeInOut"});
+    const tex = sa.chargeTexture || "item_livro";
+    const tint = sa.chargeTint != null ? sa.chargeTint : 0x80d8ff;
+    const it = itemsGroup.create(x, 330 + Math.random()*40, tex);
+    it.setDepth(2).setTint(tint).setData("kind","carga").setData("bossCharge", true);
+    scene.tweens.add({targets:it,y:it.y-10,duration:760,yoyo:true,repeat:-1,ease:"Sine.easeInOut"});
+    scene.tweens.add({targets:it,angle:{from:-6,to:6},duration:900,yoyo:true,repeat:-1,ease:"Sine.easeInOut"});
   }
+
+  // ---- Arena contaminada (Vírus Gigante): zonas tóxicas + vírus pequenos ----
+  // 100% aditivo e opt-in via def.contaminatedArena — não afeta bosses normais.
+  let bossToxicZones = [];
+  let bossMiniViruses = [];
+
+  function spawnToxicZones(scene) {
+    clearToxicZones();
+    const spots = [ {x:520, w:200}, {x:1080, w:200} ];
+    spots.forEach(s => {
+      const gfx = scene.add.graphics().setDepth(2);
+      _drawHazard(gfx, s.x, 496, s.w, "acid", scene.time.now);
+      const timer = scene.time.addEvent({
+        delay: 120, loop: true,
+        callback: () => { if (gfx.active) _drawHazard(gfx, s.x, 496, s.w, "acid", scene.time.now); }
+      });
+      bossToxicZones.push({ x:s.x, y:496, w:s.w, gfx, timer });
+    });
+  }
+  function clearToxicZones() {
+    bossToxicZones.forEach(z => { try{z.gfx.destroy();}catch{} try{ z.timer && z.timer.remove(false); }catch{} });
+    bossToxicZones = [];
+  }
+  // Verifica se o jogador está numa zona tóxica — reaproveita bossHitPlayer
+  // (dano seguro dentro da arena de boss) em vez do hitByHazard normal (que
+  // reiniciaria o jogador no spawn do NÍVEL, não da arena).
+  function updateToxicZones() {
+    if (!bossToxicZones.length || !player || !player.body || invuln) return;
+    const pb = player.body;
+    bossToxicZones.some(z => {
+      const half = z.w/2;
+      const inX = pb.right > z.x - half + 4 && pb.left < z.x + half - 4;
+      const inY = pb.bottom >= z.y - 2 && pb.top < z.y + 24;
+      if (inX && inY) { bossHitPlayer(sceneRef, null, "☠️ Zona tóxica!"); return true; }
+      return false;
+    });
+  }
+  function spawnMiniViruses(scene, count) {
+    for (let i=0;i<count;i++){
+      const x = 350 + Math.random()*900;
+      const v = malwareGroup.create(x, 320 + Math.random()*100, "vilao_round");
+      v.setScale(0.7).setTint(0x30c060).setData("isMiniHazard", true);
+      v.body.setAllowGravity(false);
+      v.setCollideWorldBounds(true); v.setBounce(1,1);
+      const dirX = Math.random() < 0.5 ? -1 : 1, dirY = Math.random() < 0.5 ? -1 : 1;
+      v.setVelocity(dirX * (40+Math.random()*40), dirY * (20+Math.random()*20));
+      bossMiniViruses.push(v);
+    }
+  }
+  function maintainMiniViruses(scene, desiredCount) {
+    if (!inBossFight || !bossState || bossState.phase !== "platform" || !bossState.def.contaminatedArena) return;
+    bossMiniViruses = bossMiniViruses.filter(v => v && v.active);
+    const missing = desiredCount - bossMiniViruses.length;
+    if (missing > 0) spawnMiniViruses(scene, missing);
+  }
+  function clearMiniViruses() {
+    bossMiniViruses.forEach(v => { try{ if(v.active) v.destroy(); }catch{} });
+    bossMiniViruses = [];
+  }
+
 
   // ---- Movimento "blink" (Monstro da Ignorância): some e reaparece noutro sítio ----
   function doBossBlink(scene) {
@@ -2928,57 +3401,190 @@ window.addEventListener("DOMContentLoaded", () => {
     if (bossState.phase !== "platform") return;
     const b = bossState.sprite;
     const mt = bossState.def.movementType;
+    // O ícone de raiva (😠/😡) acompanha o boss, tal como a barra de vida —
+    // sem isto ficava preso no sítio onde apareceu, mesmo com o boss em movimento.
+    if (bossRageIcon) {
+      bossRageIcon.x = b.x;
+      bossRageIcon.y = b.y - (b.displayHeight/2 || 40) - 26;
+    }
+    const speedMult = bossState.speedMult || 1;
     if (mt === "wave") {
-      const t = scene.time.now * 0.0016;
+      const t = scene.time.now * 0.0016 * speedMult;
       const range = 480;
       b.x = bossState.baseX - 700 + Math.sin(t) * range; // oscila em torno do centro da arena
       b.y = bossState.baseY + Math.sin(t*1.7) * 44;
       if (b.body) b.body.reset(b.x, b.y);
     } else if (mt === "patrol" || !mt) {
-      const speed = bossState.def.patrolSpeed || 110;
+      const speed = (bossState.def.patrolSpeed || 110) * speedMult;
       if (b.x < 250) b.setVelocityX(speed);
       if (b.x > 1600-250) b.setVelocityX(-speed);
     }
     // "blink" e "teleport" são geridos pelos timers próprios (doBossBlink/doBossTeleport)
+
+    drawBossHpBar();
+
+    // Ícone 🔒/⭐ acompanha o boss e reflete se já podes tocar-lhe ou não
+    if (bossLockIcon && bossLockIcon.active) {
+      bossLockIcon.setPosition(b.x, b.y - (b.displayHeight/2 || 40) - 18);
+      const wantIcon = starPower ? "⭐" : "🔒";
+      if (bossLockIcon.text !== wantIcon) bossLockIcon.setText(wantIcon);
+    }
+    if (bossState.def.contaminatedArena) updateToxicZones();
+  }
+
+  // ---- Fases de raiva: chamado quando o boss perde uma vida (level 1 = zangado,
+  // level 2 = desesperado). Só dispara uma vez por fase (rageLevel só sobe). ----
+  function bossEnterRage(scene, level) {
+    if (!bossState || bossState.rageLevel >= level) return;
+    bossState.rageLevel = level;
+    bossState.speedMult = level === 1 ? 1.35 : 1.7;
+    const def = bossState.def, b = bossState.sprite;
+
+    // Acelerar os timers de movimento/ataque já existentes — o boss não ganha
+    // ataques novos, só fica mais rápido e imprevisível, o que é suficiente
+    // para se sentir a escalada sem complicar o combate para uma criança.
+    if (bossState.blinkTimer) bossState.blinkTimer.delay = bossState.blinkBaseDelay / bossState.speedMult;
+    if (bossState.teleTimer)  bossState.teleTimer.delay  = bossState.teleBaseDelay  / bossState.speedMult;
+    if (bossState.bookTimer)  bossState.bookTimer.delay  = bossState.bookBaseDelay  / bossState.speedMult;
+
+    // Ícone de emoção por cima do boss — 😠 zangado, 😡 desesperado — substitui
+    // o 🔒/⭐ só por um instante (bossLockIcon continua a atualizar-se por cima).
+    if (bossRageIcon) { try{bossRageIcon.destroy();}catch{} }
+    const emo = level === 1 ? "😠" : "😡";
+    bossRageIcon = scene.add.text(b ? b.x : bossState.baseX, (b ? b.y - (b.displayHeight/2||40) - 26 : bossState.baseY), emo, { fontSize:"26px" }).setOrigin(0.5).setDepth(8);
+    scene.tweens.add({ targets:bossRageIcon, scaleX:{from:0.7,to:1.3}, scaleY:{from:0.7,to:1.3}, duration:260, yoyo:true, repeat:2, ease:"Back.easeOut" });
+
+    // Reação de câmara mais forte quanto mais zangado — sem exagerar, só o
+    // suficiente para se notar a diferença entre as duas fases.
+    scene.cameras.main.shake(level===1?160:240, level===1?0.008:0.014);
+    scene.cameras.main.flash(level===1?140:200, 255, level===1?150:70, 60);
+
+    // Fala curta do boss, flutuante por cima dele — não pausa o jogo nem abre
+    // diálogo, só reforça a personalidade durante o combate, como pedido.
+    const lines = def.rageLines || {};
+    const text = level === 1 ? (lines.angry || "Ainda não acabou!") : (lines.desperate || "Não... não pode ser!");
+    showFloat(scene, b ? b.x : bossState.baseX, (b ? b.y : bossState.baseY) - 74, text, level===1 ? "#ffae42" : "#ff4040");
+
+    ensureAudio();
+    beep({ freq: level===1?260:200, dur:0.16, type:"sawtooth", vol:0.06, slideTo: level===1?140:90 });
+  }
+
+  // Dano ao boss (1 HP) reutilizável — tanto o toque com Star Power (bosses normais)
+  // como o Raio do Conhecimento (bosses com ataque especial) passam por aqui, para
+  // as fases de raiva e o fim do combate funcionarem sempre da mesma forma.
+  function damageBoss(scene, x, y, label = "💥 Boss atingido!", shakeAmount = 0.006) {
+    if (!bossState) return;
+    bossState.hp -= 1;
+    scene.cameras.main.shake(100, shakeAmount);
+    score += 20; scoreText.setText(`🌟 Pontos: ${score}`);
+    showFloat(scene, x, y, label, "#ff6b35");
+    const hitsTaken = bossState.def.hp - bossState.hp;
+    if (hitsTaken > 0 && bossState.hp > 0) bossEnterRage(scene, Math.min(2, hitsTaken));
+    if (bossState.hp <= 0) startBossCollectPhase();
   }
 
   // Chamado a partir do TOPO de onHitMalware — intercepta QUALQUER colisão com o boss
-  // antes de qualquer lógica de dano normal correr (evita usar LEVELS[currentLevel]
-  // com dados do nível já terminado).
+  // OU com um vírus pequeno da arena contaminada, antes de qualquer lógica de dano
+  // normal correr (evita usar LEVELS[currentLevel] com dados do nível já terminado,
+  // e evita teleportar o jogador de volta ao spawn do nível a meio de um combate).
   function handleBossMalwareCollision(malwareObj) {
-    if (!inBossFight || !malwareObj || !malwareObj.getData("isBoss") || bossState.phase !== "platform") return false;
+    if (!inBossFight || !malwareObj || bossState.phase !== "platform") return false;
+    const isBoss = malwareObj.getData("isBoss");
+    const isMini = malwareObj.getData("isMiniHazard");
+    if (!isBoss && !isMini) return false;
+    if (invuln) return true; // já protegido — ignora este toque, sem reprocessar dano
 
-    if (starPower) {
+    if (isMini) {
+      // Vírus pequeno da arena contaminada — com Star Power esmaga-se como um
+      // vilão normal (sem afetar o HP do boss principal); sem Star Power, dói
+      // como qualquer outro toque, mas o vírus continua vivo (o timer de
+      // manutenção repõe o número desejado, não é preciso geri-lo aqui).
+      if (starPower) {
+        ensureAudio(); beep({freq:600,dur:0.05,type:"square",vol:0.07,slideTo:200});
+        const ex = sceneRef.add.particles(0,0,"spark_item",{
+          x:malwareObj.x, y:malwareObj.y, speed:{min:70,max:200}, angle:{min:0,max:360},
+          lifespan:340, quantity:14, scale:{start:0.9,end:0}, tint:[0x30c060,0xffffff]
+        });
+        sceneRef.time.delayedCall(280, () => { try{ex.destroy();}catch{} });
+        score += 15; scoreText.setText(`🌟 Pontos: ${score}`);
+        showFloat(sceneRef, malwareObj.x, malwareObj.y-40, "💥 Vírus eliminado!", "#30c060");
+        bossMiniViruses = bossMiniViruses.filter(v => v !== malwareObj);
+        malwareObj.destroy();
+      } else {
+        bossHitPlayer(sceneRef, malwareObj, "🦠 Cuidado com os vírus!");
+      }
+      return true;
+    }
+
+    // Bosses com ataque especial próprio (ex.: Monstro da Ignorância) não têm um
+    // estado "desbloqueado por Star Power" — o único jeito de lhe fazer dano é o
+    // ataque nomeado, disparado ao completar a carga. Tocar-lhe dói SEMPRE.
+    if (starPower && !bossState.def.specialAttack) {
       // Reaproveita a mesma sensação de "atropelar vilão" que já existe no jogo
       if(sceneRef.time.now < bossState.hitCooldownUntil) return true; // debita 1x por toque
       bossState.hitCooldownUntil = sceneRef.time.now + 500;
-      bossState.hp -= 1;
       ensureAudio(); beep({freq:600,dur:0.05,type:"square",vol:0.07,slideTo:200});
-      sceneRef.cameras.main.shake(100,0.006);
-      score+=20; scoreText.setText(`🌟 Pontos: ${score}`);
-      showFloat(sceneRef, malwareObj.x, malwareObj.y-60, "💥 Boss atingido!", "#ff6b35");
-      if (bossState.hp <= 0) startBossCollectPhase();
+      damageBoss(sceneRef, malwareObj.x, malwareObj.y-60);
     } else {
-      // Sem Star Power: só empurra o jogador, sem perder vida nem tocar em LEVELS[currentLevel]
-      if(sceneRef.time.now < bossState.hitCooldownUntil) return true;
-      bossState.hitCooldownUntil = sceneRef.time.now + 400;
-      const dir = player.x < malwareObj.x ? -1 : 1;
-      player.setVelocityX(dir*280); player.setVelocityY(-220);
-      ensureAudio(); SFX.hit();
-      sceneRef.cameras.main.shake(140,0.010);
-      sceneRef.cameras.main.flash(120,180,40,40);
-      showFloat(sceneRef, player.x, player.y-60, "⭐ Precisas de Star Power!", "#ffd700");
+      // Sem Star Power (ou num boss de ataque especial), tocar no boss agora DÓI
+      // a sério — antes só empurrava, o que tornava os bosses demasiado
+      // inofensivos. Perde-se uma vida, tal como ao tocar num vilão normal, com
+      // o mesmo knockback e i-frames.
+      const warn = bossState.def.specialAttack
+        ? `⚡ Precisas do ${bossState.def.specialAttack.name}!`
+        : "⭐ Precisas de Star Power!";
+      bossHitPlayer(sceneRef, malwareObj, warn);
     }
     return true; // sinaliza a onHitMalware para NÃO aplicar a lógica normal de dano
+  }
+
+  // Dano do boss (toque direto ou projétil mau) — perde-se 1 vida, sofre-se um
+  // knockback e fica-se protegido por instantes (i-frames), reaproveitando a
+  // mesma sensação de onHitMalware. warnMsg é o aviso mostrado por cima da
+  // perda de vida (varia consoante veio de um toque ou de um projétil).
+  function bossHitPlayer(scene, sourceObj, warnMsg) {
+    if (invuln || lives <= 0) return;
+    ensureAudio(); SFX.hit();
+    hitFlash.classList.add("active"); setTimeout(()=>hitFlash.classList.remove("active"),200);
+    const knockDir = (sourceObj && sourceObj.x < player.x) ? 1 : -1;
+    player.setVelocityX(knockDir * 300);
+    player.setVelocityY(-320);
+    scene.cameras.main.shake(160, 0.010);
+    scene.cameras.main.flash(120,180,40,40);
+    scene.tweens.add({
+      targets: player,
+      angle: { from: knockDir * -22, to: knockDir * 22 },
+      duration: 80, yoyo: true, repeat: 2,
+      ease: "Sine.easeInOut",
+      onComplete: () => { if(player) player.setAngle(0); }
+    });
+    lives -= 1; updateHearts(); livesLostThisLevel++; _hudDirty = true;
+    if (heartsGfx) scene.tweens.add({targets:heartsGfx,x:{from:-4,to:4},duration:60,yoyo:true,repeat:3,ease:"Sine.easeInOut",onComplete:()=>{if(heartsGfx)heartsGfx.x=0;}});
+    invuln = true; // bloqueia novos toques já durante o voo de knockback
+    if (warnMsg) showFloat(scene, player.x, player.y-60, warnMsg, "#ffd700");
+    showFloat(scene, player.x, player.y-90, "💥 -1 Vida!", "#ff5050");
+    if (lives <= 0) {
+      scene.time.delayedCall(400, () => { if (lives<=0) showGameOver(); });
+      return;
+    }
+    scene.time.delayedCall(400, () => {
+      if (!player || !inBossFight) return;
+      setInvuln(scene, 1400);
+      tipText.setText("⚡ Protegido por instantes!");
+    });
   }
 
   function startBossCollectPhase() {
     bossState.phase = "collect";
     const b = bossState.sprite;
     b.setVelocity(0,0); b.body.setEnable(false); b.setAlpha(0.35);
-    itemsGroup.getChildren().slice().forEach(o => { if(o.getData("kind")==="estrela" && !o.getData("bossCollect")) o.destroy(); });
+    if (bossLockIcon) { try{bossLockIcon.destroy();}catch{} bossLockIcon=null; } // boss já não é tocável — ícone deixa de fazer sentido
+    if (bossRageIcon) { try{bossRageIcon.destroy();}catch{} bossRageIcon=null; }
+    destroyBossHpBar(); // vida chegou a 0 — a barra já não tem função a partir daqui
+    if (bossState.def.contaminatedArena) { clearToxicZones(); clearMiniViruses(); } // arena "cura-se" ao vencer o boss
+    itemsGroup.getChildren().slice().forEach(o => { if((o.getData("kind")==="estrela" || o.getData("bossCharge")) && !o.getData("bossCollect")) o.destroy(); });
     const keyMap = { estrela:"item_estrela", heart:"item_heart", medalha:"item_medalha",
-                     brinquedo:"item_brinquedo", balao:"item_chupachupa" };
+                     brinquedo:"item_brinquedo", balao:"item_chupachupa", livro:"item_livro" };
     const key = keyMap[bossState.def.collectKind] || "item_estrela";
     for (let i=0;i<bossState.def.collectCount;i++){
       const x = 250 + i*((1600-500)/bossState.def.collectCount);
@@ -3003,10 +3609,14 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (itemObj.getData("bossProjBad")) {
       itemObj.destroy();
+      if (invuln) return true; // já protegido — livro mau não conta durante i-frames
       ensureAudio(); beep({freq:180,dur:0.16,type:"sawtooth",vol:0.06,slideTo:80});
-      sceneRef.cameras.main.shake(160,0.010);
-      showFloat(sceneRef, player.x, player.y-68, "😵 Informação errada!", "#ff5050");
       controlsInvertedUntil = sceneRef.time.now + 1500;
+      bossHitPlayer(sceneRef, null, "😵 Informação errada!");
+      return true;
+    }
+    if (itemObj.getData("bossCharge")) {
+      handleChargeItemCollect(itemObj);
       return true;
     }
     if (!itemObj.getData("bossCollect")) return false;
@@ -3020,6 +3630,100 @@ window.addEventListener("DOMContentLoaded", () => {
     return true;
   }
 
+  // Recolha de um item de carga (📚 do Monstro da Ignorância, por agora). Cada
+  // item mostra uma curiosidade muito curta e quase invisível (não pausa nada),
+  // reforçando a ideia de que o conhecimento é a arma — só ao apanhar o número
+  // definido em specialAttack.chargeCount é que o ataque nomeado dispara sozinho.
+  function handleChargeItemCollect(itemObj) {
+    itemObj.destroy();
+    if (!bossState || !bossState.def.specialAttack) return;
+    const sa = bossState.def.specialAttack;
+    bossState.chargeCollected = (bossState.chargeCollected || 0) + 1;
+    score += 10; scoreText.setText(`🌟 Pontos: ${score}`);
+    ensureAudio(); SFX.coin();
+    const facts = sa.chargeFacts || [];
+    const fact = facts.length ? facts[(bossState.chargeCollected - 1) % facts.length] : `+1 (${bossState.chargeCollected}/${sa.chargeCount})`;
+    showFloat(sceneRef, player.x, player.y-68, fact, "#80d8ff");
+    itemCountText.setText(`⚡ Carga: ${bossState.chargeCollected}/${sa.chargeCount}`);
+    if (bossState.chargeCollected >= sa.chargeCount) fireBossSpecialAttack(sceneRef);
+  }
+
+  // O ataque especial em si — dispara automaticamente assim que a carga enche.
+  // Visual configurável por boss (specialAttack.visual): "beam" (padrão, usado
+  // pelo Monstro da Ignorância) ou "wave" (Onda da Saúde do Vírus Gigante, que
+  // também limpa as zonas tóxicas da arena). Reaproveita damageBoss() para o
+  // dano em si, para as fases de raiva reagirem exatamente como num boss normal.
+  function fireBossSpecialAttack(scene) {
+    if (!bossState || !bossState.sprite || !bossState.sprite.active) return;
+    const sa = bossState.def.specialAttack;
+    bossState.chargeCollected = 0;
+    // Limpar itens de carga por apanhar, para a arena não ficar com "sobras"
+    // enquanto decorre a animação do ataque.
+    itemsGroup.getChildren().slice().forEach(o => { if (o.getData("bossCharge")) o.destroy(); });
+
+    const b = bossState.sprite;
+    const glowColor = sa.visualColor != null ? sa.visualColor : 0x80d8ff;
+    itemCountText.setText(`⚡ ${sa.name}!`);
+    showFloat(scene, player.x, player.y-90, `⚡ ${sa.name}!`, "#80d8ff");
+
+    if (sa.visual === "wave") {
+      // Onda da Saúde: um anel que se expande a partir do VanBerto's — sem
+      // precisar de nenhuma textura nova, só Graphics redesenhado por frame.
+      const ringGfx = scene.add.graphics().setDepth(9);
+      const ringState = { r: 10 };
+      scene.tweens.add({
+        targets: ringState, r: 620, duration: 480, ease: "Cubic.easeOut",
+        onUpdate: () => {
+          if (!ringGfx.active) return;
+          ringGfx.clear();
+          ringGfx.lineStyle(8, glowColor, 0.65);
+          ringGfx.strokeCircle(player.x, player.y - 20, ringState.r);
+          ringGfx.lineStyle(3, 0xffffff, 0.6);
+          ringGfx.strokeCircle(player.x, player.y - 20, ringState.r);
+        },
+        onComplete: () => { try{ringGfx.destroy();}catch{} }
+      });
+      // A onda "cura" a arena — limpa as zonas tóxicas e volta a semeá-las
+      // pouco depois, para o desafio voltar sem deixar a arena limpa para sempre.
+      if (bossState.def.contaminatedArena) {
+        clearToxicZones();
+        scene.time.delayedCall(4000, () => {
+          if (inBossFight && bossState && bossState.phase === "platform" && bossState.def.contaminatedArena) spawnToxicZones(scene);
+        });
+      }
+    } else {
+      // Raio (padrão): uma linha grossa que cresce do jogador até ao boss e
+      // desaparece rapidamente.
+      const beamGfx = scene.add.graphics().setDepth(9);
+      beamGfx.lineStyle(6, glowColor, 0.95);
+      beamGfx.beginPath();
+      beamGfx.moveTo(player.x, player.y - 20);
+      beamGfx.lineTo(b.x, b.y);
+      beamGfx.strokePath();
+      beamGfx.lineStyle(2, 0xffffff, 0.9);
+      beamGfx.beginPath();
+      beamGfx.moveTo(player.x, player.y - 20);
+      beamGfx.lineTo(b.x, b.y);
+      beamGfx.strokePath();
+      scene.tweens.add({ targets: beamGfx, alpha: 0, duration: 340, delay: 90, onComplete: () => { try{beamGfx.destroy();}catch{} } });
+    }
+
+    scene.cameras.main.flash(200, (glowColor>>16)&255, (glowColor>>8)&255, glowColor&255);
+    scene.cameras.main.shake(160, 0.010);
+    ensureAudio();
+    beep({ freq:440, dur:0.10, type:"square", vol:0.06, slideTo:1200 });
+    setTimeout(() => beep({ freq:900, dur:0.16, type:"triangle", vol:0.06, slideTo:1600 }), 90);
+
+    const impactBurst = scene.add.particles(0, 0, "spark_item", {
+      x: b.x, y: b.y, speed:{min:100,max:260}, lifespan:520, quantity:26,
+      scale:{start:1.1,end:0}, angle:{min:0,max:360}, tint:[glowColor, 0xffffff, 0xffd700]
+    });
+    scene.time.delayedCall(90, () => {
+      damageBoss(scene, b.x, b.y-60, "💥 Atingido!", 0.012);
+      scene.time.delayedCall(500, () => { try{impactBurst.destroy();}catch{} });
+    });
+  }
+
   function startBossQuizPhase() {
     bossState.phase = "quiz";
     if(bossState.sprite) bossState.sprite.destroy();
@@ -3031,16 +3735,163 @@ window.addEventListener("DOMContentLoaded", () => {
     tipText.setText("❓ Responde para derrotar o boss de vez!");
     // showQuiz() já trata de tentativas repetidas até acertar — só precisamos do done(true)
     showQuiz(quiz, () => {
-      vbSay(bossState.def.defeatLine, "win", 4000);
-      ensureAudio(); SFX.win();
+      const def = bossState.def;
       const finished = bossState.onComplete;
+      ensureAudio(); SFX.win();
       player.setAlpha(1);
+      // Pequena "pose de vitória" — dois saltinhos rápidos do VanBerto's, para
+      // o jogador sentir que o herói também está a celebrar, não só o ecrã.
+      sceneRef.tweens.add({ targets: player, y: player.y - 24, duration: 170, yoyo: true, repeat: 1, ease: "Sine.easeOut" });
       if(bossOverlay){ try{bossOverlay.destroy();}catch{} bossOverlay=null; }
+      if(bossLockIcon){ try{bossLockIcon.destroy();}catch{} bossLockIcon=null; }
+      if(bossRageIcon){ try{bossRageIcon.destroy();}catch{} bossRageIcon=null; }
+      clearToxicZones(); clearMiniViruses();
+      destroyBossHpBar();
       inBossFight = false; bossState = null;
-      awaitingQuiz = false;
-      scene_resumeAfterBoss();
-      finished();
+      // Limpar o HUD do combate ANTES da cinemática — sem isto ficavam valores
+      // congelados (ex.: "Itens: 5/5", a dica do quiz) visíveis por trás do diálogo.
+      hudText.setText("🏆 Vitória!");
+      itemCountText.setText("");
+      tipText.setText("");
+      // Momento de celebração — flash dourado + confetti no ecrã, logo após o
+      // boss ser derrotado e antes do diálogo de despedida. Sem isto, vencer um
+      // boss não tinha nenhum "clímax" visual, ao contrário do ecrã de vitória
+      // final do jogo (que já tem confetti).
+      sceneRef.cameras.main.flash(280, 255, 215, 60);
+      const bossConfetti = sceneRef.add.particles(0, 0, "spark_item", {
+        x: player.x, y: player.y - 40,
+        speed: { min: 90, max: 260 }, lifespan: 900, quantity: 30,
+        scale: { start: 1.1, end: 0 }, gravityY: 160,
+        angle: { min: 0, max: 360 },
+        tint: [0xffd700, 0xff6b35, 0x80d0ff, 0xffffff, 0x60ff80]
+      });
+      sceneRef.time.delayedCall(750, () => { try{bossConfetti.destroy();}catch{} });
+      // Segunda onda de confetti, um pouco depois e com a cor do próprio boss
+      // misturada — dá a sensação de uma celebração maior em vez de um único
+      // burst instantâneo, sem exigir arte nova nenhuma.
+      sceneRef.time.delayedCall(400, () => {
+        const bossConfetti2 = sceneRef.add.particles(0, 0, "spark_item", {
+          x: player.x, y: player.y - 30,
+          speed: { min: 70, max: 220 }, lifespan: 1000, quantity: 26,
+          scale: { start: 1, end: 0 }, gravityY: 140,
+          angle: { min: 0, max: 360 },
+          tint: [def.color, 0xffd700, 0xff80c0, 0x80ffea, 0xffffff]
+        });
+        sceneRef.time.delayedCall(900, () => { try{bossConfetti2.destroy();}catch{} });
+      });
+      // Pequeno acorde final a fechar a vitória — mais festivo do que o SFX.win()
+      // sozinho, sem chegar ao exagero do fanfarrão do fim de jogo (finalWin()).
+      setTimeout(() => {
+        [880,1108,1318].forEach((f,i) => setTimeout(() =>
+          beep({ freq:f, dur:0.22, type:"triangle", vol:0.05, slideTo:f*1.05 }), i*45));
+      }, 300);
+      // Cartão "✅ VITÓRIA!" a deslizar do topo — o mesmo tipo de flourish do
+      // cartão de chegada do boss, para fechar a cena com o mesmo impacto com
+      // que começou (antes só havia confetti, sem nenhum destaque de texto).
+      showBossBanner(sceneRef, "✅ VITÓRIA!", "#8fffb0");
+      // Toast "Direito Recuperado!" — nomeia concretamente o direito que este boss
+      // guardava (em vez de só confetti genérico), reaproveitando o visual das
+      // conquistas (achv-toast) que já existe e já é usado neste jogo.
+      if (def.rightRecovered) {
+        showAchievementToast({ tier: def.rightRecovered.emoji, name: def.rightRecovered.name }, "🎉 Direito Recuperado!");
+      }
+      // awaitingQuiz continua true durante a cinemática de vitória — só liberta
+      // o jogador quando o portal for criado, a seguir ao diálogo.
+      playBossDialogue([
+        { speaker:"boss", name:def.name, emoji:def.emoji, text: def.defeatLine },
+        { speaker:"vb", text: BOSS_VICTORY_VB[def.id] || "Conseguimos! Mais um direito está a salvo!" }
+      ], () => {
+        awaitingQuiz = false;
+        scene_resumeAfterBoss();
+        tipText.setText("🌀 Caminha até ao portal para continuares a aventura!");
+        spawnBossPortal(sceneRef, finished, def.color);
+      });
     });
+  }
+
+  // Portal que aparece na arena depois de um boss derrotado — o jogador tem de
+  // caminhar até ele para avançar, em vez de seguir automaticamente para o
+  // próximo nível. Reaproveita a mesma coreografia em fases da porta normal
+  // (startDoorAnimation): aviso a pulsar → giro/crescimento com antecipação →
+  // burst de partículas → jogador é puxado e desaparece no vórtice.
+  // Centrado na arena (tal como o portal fica sempre bem visível a meio de um
+  // nível normal) e SEM tinta — usa o mesmo "door_party" com o mesmo aspeto
+  // exato da porta normal, para não parecer um objeto diferente. "color" só é
+  // usado agora no brilho das partículas à volta, para manter alguma
+  // identidade do boss sem alterar o próprio portal.
+  function spawnBossPortal(scene, onEnter, color = 0x9060ff) {
+    const px = 800, py = 380;
+    const portal = scene.physics.add.staticSprite(px, py, "door_party").setDisplaySize(88,104);
+    portal.clearTint();
+    portal.refreshBody();
+    scene.tweens.add({ targets:portal, scaleX:{from:1,to:1.1}, scaleY:{from:1,to:1.1}, duration:700, yoyo:true, repeat:-1, ease:"Sine.easeInOut" });
+    const ring = scene.add.particles(0,0,"spark_item",{
+      x:px, y:py, speed:{min:20,max:60}, lifespan:900, quantity:1, frequency:120,
+      scale:{start:0.7,end:0}, tint:[color,0xffd700,0xffffff]
+    });
+    const lbl = scene.add.text(px, py-88, "🌀 Portal!", { fontSize:"16px", fontStyle:"900", color:"#e0c8ff", stroke:"#200040", strokeThickness:5 }).setOrigin(0.5).setDepth(20);
+    scene.tweens.add({ targets:lbl, y:py-98, duration:900, yoyo:true, repeat:-1, ease:"Sine.easeInOut" });
+
+    let triggered = false;
+    let ov = null;
+    ov = scene.physics.add.overlap(player, portal, () => {
+      if (triggered) return;
+      triggered = true;
+      try{ scene.physics.world.removeCollider(ov); }catch{}
+      try{ ring.stop(); }catch{}
+      scene.tweens.killTweensOf(lbl);
+      scene.tweens.add({ targets:lbl, alpha:0, duration:200, onComplete:()=>lbl.destroy() });
+      ensureAudio(); SFX.doorOpen();
+      scene.physics.pause();
+
+      // FASE 1 — aviso: o portal pulsa depressa antes de "acordar"
+      scene.tweens.killTweensOf(portal);
+      scene.tweens.add({
+        targets: portal,
+        scaleX: { from: portal.scaleX, to: portal.scaleX * 1.18 },
+        scaleY: { from: portal.scaleY, to: portal.scaleY * 1.18 },
+        duration: 110, yoyo: true, repeat: 2,
+        ease: "Sine.easeInOut",
+        onComplete: () => {
+          portal.setScale(1);
+
+          // Burst de partículas na ativação (mesma sensação da porta normal)
+          const burst = scene.add.particles(0, 0, "spark_item", {
+            x: px, y: py - 10,
+            speed: { min: 60, max: 200 }, lifespan: 500, quantity: 22,
+            scale: { start: 1.1, end: 0 }, gravityY: 60,
+            angle: { min: 0, max: 360 },
+            tint: [color, 0xffd700, 0xffffff, 0x80d0ff]
+          });
+          scene.time.delayedCall(420, () => { try{burst.destroy();}catch{} });
+
+          // FASE 2 — o portal gira e cresce (efeito de antecipação), só depois é que "suga"
+          scene.tweens.add({
+            targets: portal,
+            angle: { from: 0, to: 360 },
+            scaleX: { from: 1, to: 1.3 },
+            scaleY: { from: 1, to: 1.3 },
+            duration: 380, ease: "Back.easeIn",
+            onComplete: () => {
+
+              // FASE 3 — jogador é puxado para o centro do portal e desaparece no vórtice
+              scene.tweens.add({
+                targets: player, x: portal.x, y: portal.y - 10,
+                scaleX: 0.05, scaleY: 0.05, angle: 720, alpha: 0,
+                duration: 380, ease: "Sine.easeIn",
+                onComplete: () => {
+                  if (scene && scene.tweens) scene.tweens.killTweensOf(player);
+                  player.setAlpha(0); player.setAngle(0); player.setScale(1);
+                  try{ ring.destroy(); }catch{}
+                  try{ portal.destroy(); }catch{}
+                  onEnter();
+                }
+              });
+            }
+          });
+        }
+      });
+    }, null, scene);
   }
 
   function scene_resumeAfterBoss() {
@@ -3077,7 +3928,15 @@ window.addEventListener("DOMContentLoaded", () => {
       score+=100; scoreText.setText(`🌟 Pontos: ${score}`); _hudDirty=true;
 
       const goToNextLevel = () => {
-        playLevelTransition(scene,next,
+        const justFinished = currentLevel; // ainda não foi atualizado por loadLevel
+        if (isLastLevelOfRegion(justFinished)) {
+          awaitingQuiz = false; awaitingStory = false;
+          celebrateWorldComplete(regionForLevel(justFinished), () => {
+            openOverlay("mapOverlay", renderMap);
+          });
+          return;
+        }
+        enterLevelWithStory(scene,next,
           ()=>{ loadLevel(scene,next); },
           ()=>{ showHistory(next,()=>{
             if(!pausedByTeacher) scene.physics.resume();
@@ -3259,8 +4118,8 @@ window.addEventListener("DOMContentLoaded", () => {
         };
       });
       // ── Botões extra: Mapa e Conquistas (aditivo, reaproveita ecrãs já existentes) ──
-      // Não escondem o winOverlay — os overlays secundários abrem por cima; ao fechá-los
-      // o ecrã de vitória fica visível outra vez automaticamente.
+      // Escondem o winOverlay ao abrir (ver _winOverlaySubOpen); closeOverlay() volta a
+      // mostrá-lo automaticamente assim que o Mapa/Conquistas é fechado.
       if(typeof btnWinRestart !== "undefined" && btnWinRestart && !document.getElementById("btnWinMap")){
         const extraWrap=document.createElement("div");
         extraWrap.style.cssText="display:flex;gap:8px;justify-content:center;margin-top:8px;flex-wrap:wrap;";
@@ -3270,8 +4129,19 @@ window.addEventListener("DOMContentLoaded", () => {
           b.onclick=fn;
           return b;
         };
-        extraWrap.appendChild(mk("btnWinMap","🗺️ Mapa",()=>openOverlay("mapOverlay",renderMap)));
-        extraWrap.appendChild(mk("btnWinAchievements","🏆 Conquistas",openAchievementsScreen));
+        extraWrap.appendChild(mk("btnWinMap","🗺️ Mapa",()=>{
+          // Esconder o winOverlay antes de abrir o mapa — caso contrário o mapa abre
+          // por trás dele (mesmo z-index, mas o winOverlay vem depois no HTML) e fica
+          // invisível. closeOverlay("mapOverlay") repõe o winOverlay automaticamente.
+          document.getElementById("winOverlay")?.classList.add("hidden");
+          _winOverlaySubOpen = true;
+          openOverlay("mapOverlay",renderMap);
+        }));
+        extraWrap.appendChild(mk("btnWinAchievements","🏆 Conquistas",()=>{
+          document.getElementById("winOverlay")?.classList.add("hidden");
+          _winOverlaySubOpen = true;
+          openAchievementsScreen();
+        }));
         btnWinRestart.parentElement.appendChild(extraWrap);
       }
       document.getElementById("winOverlay").classList.remove("hidden");
@@ -4037,6 +4907,13 @@ window.addEventListener("DOMContentLoaded", () => {
   function closeOverlay(id) {
     document.getElementById(id)?.classList.add("hidden");
     resumeAfterOverlay();
+    // Se este overlay foi aberto a partir do ecrã de vitória (botões "Mapa"/"Conquistas"
+    // do fim de jogo), o winOverlay tinha sido escondido para o novo overlay ficar visível
+    // por cima — ver _winOverlaySubOpen mais abaixo. Repõe-lo agora que o utilizador fechou.
+    if (_winOverlaySubOpen) {
+      _winOverlaySubOpen = false;
+      document.getElementById("winOverlay")?.classList.remove("hidden");
+    }
   }
 
   function pauseForOverlay() {
@@ -4385,10 +5262,22 @@ window.addEventListener("DOMContentLoaded", () => {
   const btnRetry=document.getElementById("btnRetry"), btnExit=document.getElementById("btnExit");
   if(btnRetry) btnRetry.onclick=()=>{
     gameOverOverlay.classList.add("hidden");
-    lives=3;score=0;resetQuizStats();livesLostThisLevel=0;
+    lives=3; livesLostThisLevel=0; updateHearts();
+    // Perder durante um combate de boss só reinicia a arena do boss (com a
+    // pontuação já ganha até ali preservada), em vez do nível inteiro — não
+    // faz sentido obrigar a repetir toda a plataforma só para tentar de novo
+    // um combate que acontece no fim.
+    if (inBossFight && bossState && bossState.def) {
+      const bossOnComplete = bossState.onComplete;
+      const levelForBoss = currentLevel;
+      startBossFight(sceneRef, levelForBoss, bossOnComplete);
+      saveGame();
+      return;
+    }
+    score=0;resetQuizStats();
     Object.keys(usedQuizByLevel).forEach(k=>usedQuizByLevel[k].clear());
     Object.keys(usedQuizByTheme).forEach(k=>usedQuizByTheme[k].clear());
-    scoreText.setText(`🌟 Pontos: ${score}`);updateHearts();
+    scoreText.setText(`🌟 Pontos: ${score}`);
     const retryLevel = currentLevel ?? 0;
     loadLevel(sceneRef, retryLevel);
     showHistory(retryLevel, () => { awaitingQuiz=false; if(!pausedByTeacher) sceneRef.physics.resume(); });

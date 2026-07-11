@@ -2,13 +2,11 @@
 // MAP_REGIONS, ARTEFACTS, ARTEFACT_SETS, SET_REACTIONS, ACHIEVEMENTS_DEFS
 
 export const MAP_REGIONS = [
-  { id:"educacao",   icon:"📚", name:"Reino da Educação",          sub:"As origens do Dia da Criança", levels:[0,1,2] },
-  { id:"protecao",   icon:"🛡️", name:"Fortaleza da Proteção",      sub:"Brincar, proteger, acolher",   levels:[3,6,12] },
-  { id:"saude",      icon:"🏥", name:"Vale da Saúde",               sub:"Educação, saúde, dignidade",   levels:[4,5,13] },
-  { id:"sustent",    icon:"🌍", name:"Floresta da Sustentabilidade",sub:"Participar e cuidar do planeta",levels:[7,8,18] },
-  { id:"inclusao",   icon:"🤝", name:"Cidade da Inclusão",          sub:"Identidade, UNICEF, inclusão", levels:[9,10,17] },
-  { id:"direitos",   icon:"⭐", name:"Cidade dos Direitos",         sub:"Família, cultura, mundo digital",levels:[11,14,15,16,19] },
-  { id:"base",       icon:"🏠", name:"Base do VanBerto's",          sub:"O teu ponto de partida",       levels:[] },
+  { id:"educacao",   icon:"📚", name:"Reino da Educação",       sub:"As origens do Dia da Criança",         levels:[0,1,2,3,4] },
+  { id:"saude",      icon:"🏥", name:"Vale da Saúde",            sub:"Bem-estar, futuro e identidade",       levels:[5,6,7,8,9] },
+  { id:"protecao",   icon:"🛡️", name:"Fortaleza da Proteção",   sub:"Família, refúgio e liberdade",         levels:[10,11,12,13,14] },
+  { id:"moderno",    icon:"🌐", name:"Cidade do Mundo Moderno", sub:"Privacidade, cultura e sustentabilidade", levels:[15,16,17,18,19] },
+  { id:"base",       icon:"🏠", name:"Base do VanBerto's",       sub:"O teu ponto de partida",                levels:[] },
 ];
 
 export const ARTEFACTS = [
@@ -56,7 +54,7 @@ export const ACHIEVEMENTS_DEFS = [
   { id:"primeiros_passos", tier:"🥉", name:"Primeiros Passos",      desc:"Completa o primeiro nível." },
   { id:"curioso",          tier:"🥉", name:"Curioso",                desc:"Lê 10 curiosidades." },
   { id:"explorador",       tier:"🥈", name:"Explorador",             desc:"Encontra todos os segredos de um nível." },
-  { id:"sabio",            tier:"🥈", name:"Sábio",                  desc:"Acerta 25 perguntas." },
+  { id:"sabio",            tier:"🥈", name:"Sábio",                  desc:"Acerta 20 perguntas." },
   { id:"guardiao",         tier:"🥇", name:"Guardião dos Direitos",  desc:"Completa o jogo." },
   { id:"mestre",           tier:"🥇", name:"Mestre VanBerto's",      desc:"Acerta todas as perguntas à primeira tentativa." },
   { id:"lenda",            tier:"🏆", name:"Lenda dos Direitos",     desc:"100% de conclusão — todos os níveis e todas as estrelas." },

@@ -35,18 +35,22 @@ canvas { width: 100% !important; height: 100% !important; display: block; touch-
 }
 
 @keyframes festFlicker {
+  /* A base tem de ficar sempre 100% opaca (alpha 1) — antes tinha 0.88/0.90,
+     o que deixava o jogo por trás (incluindo o VanBerto's) a espreitar de forma
+     fantasmagórica através do ecrã "Sabias que...?". Só a cor/tom pisca; a
+     opacidade mantém-se sempre sólida. */
   0%,100% { background:
     radial-gradient(ellipse 70% 60% at 50% 48%,
-      rgba(255,107,53,0.18) 0%, rgba(26,10,46,0) 55%, rgba(10,4,20,0.92) 100%),
-    rgba(10,4,20,0.88); }
+      rgba(255,107,53,0.18) 0%, rgba(26,10,46,0) 55%, rgba(10,4,20,1) 100%),
+    rgba(10,4,20,1); }
   30% { background:
     radial-gradient(ellipse 68% 58% at 51% 46%,
-      rgba(255,200,50,0.20) 0%, rgba(26,10,46,0) 55%, rgba(10,4,20,0.90) 100%),
-    rgba(10,4,20,0.88); }
+      rgba(255,200,50,0.20) 0%, rgba(26,10,46,0) 55%, rgba(10,4,20,1) 100%),
+    rgba(10,4,20,1); }
   65% { background:
     radial-gradient(ellipse 72% 62% at 49% 50%,
-      rgba(160,80,255,0.16) 0%, rgba(26,10,46,0) 55%, rgba(10,4,20,0.90) 100%),
-    rgba(10,4,20,0.88); }
+      rgba(160,80,255,0.16) 0%, rgba(26,10,46,0) 55%, rgba(10,4,20,1) 100%),
+    rgba(10,4,20,1); }
 }
 
 .hidden { display: none; }
@@ -1365,11 +1369,6 @@ body.hc-mode .rr-title, body.hc-mode .rr-name { color: #ffff00 !important; }
   line-height: 1;
   transition: transform 0.2s;
 }
-.achv-card--unlocked .achv-card-icon { animation: achvIconBob 2s ease-in-out infinite alternate; }
-@keyframes achvIconBob {
-  from { transform: translateY(0) scale(1); }
-  to   { transform: translateY(-4px) scale(1.06); }
-}
 .achv-card-name {
   font-family: 'Baloo 2', sans-serif;
   font-size: 13px; font-weight: 800;
@@ -2163,6 +2162,10 @@ body.hc-mode .ag-name { color:#ffff00 !important; }
 
 /* ── VanBerto speech bubble ── */
 #vbSpeech{position:fixed;bottom:36px;right:12px;display:flex;flex-direction:row;align-items:flex-end;gap:8px;z-index:8700;pointer-events:none;opacity:0;transform:translateY(12px) scale(0.92);transition:opacity 0.28s ease,transform 0.28s cubic-bezier(.34,1.56,.64,1);}
+/* Nunca deixar o balão flutuar por cima do cartão "Sabias que...?" — este ecrã
+   tem o seu próprio ícone do VanBerto's, o balão fixo no canto ficava fora de
+   sítio (ver dia-crianca.js: showHistory() já cancela o timer, isto é reforço). */
+#historyOverlay:not(.hidden) ~ #vbSpeech{opacity:0 !important;transform:translateY(12px) scale(0.92) !important;transition:none !important;}
 #vbSpeech.vb-show{opacity:1;transform:translateY(0) scale(1);}
 #vbSpeech.vb-hit{--vb-border:#ff4444;--vb-bg:rgba(60,8,8,0.92);--vb-text:#ffb8b8;}
 #vbSpeech.vb-good{--vb-border:#4cdf80;--vb-bg:rgba(6,40,18,0.92);--vb-text:#b8ffd0;}
@@ -2251,3 +2254,67 @@ body.hc-mode #vbSpeech{display:none!important;}
 .wrc-emoji{font-size:18px;line-height:1;}
 .wrc-name{font-size:9px;color:#ffe0d0;line-height:1.2;text-align:center;}
 .win-right-card.win-right-done .wrc-name{color:#ffd700;}
+
+
+/* ═══════════════════════════════════════════
+   CINEMÁTICAS — Fase "Mundo Vivo"
+   Barras de cinema + caixa de diálogo (bosses),
+   cartão de título (entrada de região) e tom "npc"
+   para o balão de fala já existente do VanBerto's.
+   ═══════════════════════════════════════════ */
+
+#vbSpeech.vb-npc{--vb-border:#4fd6c0;--vb-bg:rgba(6,42,40,0.93);--vb-text:#baffef;}
+#vbSpeech.vb-npc #vbSpeechAvatar{animation:vbBob 0.6s ease-out;}
+#vbSpeech.vb-boss{--vb-border:#ff6b6b;--vb-bg:rgba(50,10,10,0.93);--vb-text:#ffc8c8;}
+#vbSpeech.vb-boss #vbSpeechAvatar{animation:vbWobble 0.5s ease-out;}
+
+.cine-bar{position:fixed;left:0;right:0;height:0;background:#000;z-index:9550;pointer-events:none;transition:height 0.32s cubic-bezier(.4,0,.2,1);}
+.cine-bar-top{top:0;}
+.cine-bar-bottom{bottom:0;}
+body.cine-active .cine-bar-top,body.cine-active .cine-bar-bottom{height:13vh;}
+
+#cineDialog{
+  position:fixed; left:50%; bottom:0; transform:translate(-50%,120%);
+  width:min(640px,92vw); z-index:9560;
+  display:flex; align-items:flex-start; gap:12px;
+  background:rgba(6,10,28,0.94); border:2px solid #80c8ff; border-radius:16px 16px 0 0;
+  padding:14px 18px 16px; box-shadow:0 -4px 24px rgba(0,0,0,0.5), 0 0 20px rgba(128,200,255,0.25);
+  font-family:'Baloo 2',sans-serif; opacity:0; transition:opacity 0.26s ease, transform 0.32s cubic-bezier(.34,1.4,.64,1);
+  cursor:pointer;
+}
+#cineDialog.cine-show{ opacity:1; transform:translate(-50%,0); }
+#cineDialog.cine-boss{ border-color:#ff6b6b; box-shadow:0 -4px 24px rgba(0,0,0,0.5), 0 0 20px rgba(255,107,107,0.3); }
+#cineDialog.cine-npc{ border-color:#4fd6c0; box-shadow:0 -4px 24px rgba(0,0,0,0.5), 0 0 20px rgba(79,214,192,0.3); }
+#cineAvatar{ font-size:38px; line-height:1; flex-shrink:0; filter:drop-shadow(0 2px 6px rgba(0,0,0,0.5)); }
+#cineBody{ flex:1; min-width:0; }
+#cineName{ margin:0 0 2px; font-size:13px; font-weight:900; color:#ffd700; letter-spacing:0.02em; }
+#cineDialog.cine-boss #cineName{ color:#ff9090; }
+#cineDialog.cine-npc #cineName{ color:#9ef2e2; }
+#cineText{ margin:0; font-size:15px; font-weight:700; line-height:1.4; color:#eaf6ff; }
+#cineHint{ margin:6px 0 0; font-size:10px; font-weight:800; color:rgba(234,246,255,0.55); }
+#cineSkip{
+  align-self:flex-start; flex-shrink:0; background:rgba(255,255,255,0.08); border:1px solid rgba(255,255,255,0.25);
+  color:#eaf6ff; font-family:'Baloo 2',sans-serif; font-size:11px; font-weight:800; border-radius:8px;
+  padding:6px 10px; cursor:pointer;
+}
+#cineSkip:active{ transform:scale(0.95); }
+
+@media (max-width:600px){
+  #cineDialog{ width:96vw; gap:8px; padding:10px 12px 12px; }
+  #cineAvatar{ font-size:28px; }
+  #cineText{ font-size:12.5px; }
+  #cineName{ font-size:11px; }
+}
+
+#cineTitleCard{
+  position:fixed; inset:0; z-index:9540; display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:8px; text-align:center; background:rgba(4,6,20,0.88); opacity:0; pointer-events:none;
+  transition:opacity 0.34s ease; cursor:pointer; padding:20px;
+}
+#cineTitleCard.show{ opacity:1; pointer-events:auto; }
+#ctcIcon{ font-size:64px; filter:drop-shadow(0 0 24px rgba(255,215,0,0.5)); }
+#ctcName{ font-family:'Baloo 2',sans-serif; font-size:26px; font-weight:900; color:#ffd700; margin:0; text-shadow:0 0 20px rgba(255,215,0,0.5); }
+#ctcSub{ font-family:'Baloo 2',sans-serif; font-size:14px; font-weight:700; color:#ffe0b0; margin:0; }
+#ctcLine{ font-family:'Baloo 2',sans-serif; font-size:15px; font-weight:700; color:#eaf6ff; margin:10px 0 0; max-width:520px; }
+
+body.hc-mode #cineDialog,body.hc-mode .cine-bar,body.hc-mode #cineTitleCard{ display:none!important; }
